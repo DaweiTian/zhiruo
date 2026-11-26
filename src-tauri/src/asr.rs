@@ -456,9 +456,14 @@ pub async fn transcribe_cloud_stream(
             }
         }
     }
-    // A trailing line without its newline still counts (truncated streams).
+    // A trailing line without its newline still counts (truncated streams);
+    // it feeds `on_partial` too, so the typed content catches up with the
+    // transcript before the caller's commit diff (a gap here made the final
+    // delta surface only at finish time).
     if !done && !pending.is_empty() {
-        ingest_sse_line(&pending, &mut transcript, &mut done)?;
+        if ingest_sse_line(&pending, &mut transcript, &mut done)? {
+            on_partial(transcript.as_str());
+        }
     }
 
     let text = transcript.trim().to_string();

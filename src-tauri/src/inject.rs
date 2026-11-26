@@ -305,6 +305,19 @@ fn backspace_n(kb: &mut Enigo, n: usize) -> Result<(), String> {
     press_backspaces(kb, n, &mut EditProgress::default())
 }
 
+/// 流式假设归一（打字机记账与目标窗口内容对齐的前提）：剥控制字符 + 换行
+/// 归一 + **去首尾空白**。去空白是必须的——ASR 转写末尾常带 `\n`，回车打进
+/// 单行输入框不会落成可退格的字符，终稿 `.trim()` 的差分会把这笔记账退到
+/// 真字上（丢最后一个字，0.19.2 实测）。归一后尾部空白从不上屏，差分自然
+/// 对齐；首尾空白也不是转写内容。
+fn normalize_hypothesis(hypothesis: &str) -> String {
+    strip_control_chars(hypothesis)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_string()
+}
+
 /// 流式打字机：把逐步增长 / 修订的转写假设逐字打进焦点窗口。增量到达走
 /// [`Self::update`]（稳定前缀不动，修订退格改），终稿走 [`Self::finish`]，
 /// 取消 / 失败走 [`Self::abort`] 整段退掉——「绝不注入用户已取消的文本」。
@@ -330,11 +343,7 @@ impl FocusTypewriter {
         if self.stopped {
             return Ok(());
         }
-        // 换行归一：`type_text` 每个 `\n` 只发一颗 Return，记账必须与击键
-        // 一致（`\r\n` 若按 2 字符计会多退一格）。
-        let target = strip_control_chars(hypothesis)
-            .replace("\r\n", "\n")
-            .replace('\r', "\n");
+        let target = normalize_hypothesis(hypothesis);
         if target == self.typed {
             return Ok(());
         }
@@ -478,6 +487,21 @@ mod tests {
         );
         assert_eq!(grapheme_count("👨\u{200d}👩\u{200d}👧"), 1);
         assert_eq!(grapheme_count("cafe\u{301}"), 4);
+    }
+
+    /// 回归（0.19.2 丢最后一个字）：ASR 尾部 `\n` 之类空白绝不进打字机记账
+    /// ——否则终稿 `.trim()` 的差分会把回车的记账退到真字上（单行输入框里
+    /// 回车不落成字符，多退的一格吃掉「下」）。
+    #[test]
+    fn trailing_whitespace_never_becomes_phantom_keystrokes() {
+        assert_eq!(normalize_hypothesis("我看一下\n"), "我看一下");
+        assert_eq!(normalize_hypothesis("我看一下 \r\n"), "我看一下");
+        assert_eq!(normalize_hypothesis("\n好"), "好");
+        assert_eq!(normalize_hypothesis("  看一下  "), "看一下");
+        // 收尾差分为零：末次假设（归一）与终稿（trim）不再打架。
+        let typed = normalize_hypothesis("我看一下\n");
+        let final_text = "我看一下\n".trim().to_string();
+        assert_eq!(edit_plan(&typed, &final_text), (0, String::new()));
     }
 
     /// 启用口径：仅纯转写 + 非仅剪贴板 + 设置开（设计取舍：润色 / 翻译是

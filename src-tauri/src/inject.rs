@@ -26,6 +26,7 @@ pub(crate) fn strip_control_chars(text: &str) -> String {
 /// `Err` 时尽力把文本留在剪贴板（[`copy_to_clipboard_only`]），用户始终可以
 /// 手动粘贴兜底。
 pub fn inject_text_with_mode(text: &str, mode: &str) -> Result<InjectOutcome, String> {
+    let _guard = inject_guard();
     let text = strip_control_chars(text);
     let text = text.as_str();
     if text.trim().is_empty() {
@@ -78,24 +79,26 @@ fn paste_text(text: &str) -> Result<(), String> {
 fn inject_text_typed(text: &str) -> Result<(), String> {
     let mut enigo =
         Enigo::new(&Settings::default()).map_err(|e| format!("keyboard backend failed: {e}"))?;
-    type_text(&mut enigo, text)
+    type_text(&mut enigo, text, &mut EditProgress::default())
 }
 
 /// `enigo.text()` 只发 unicode 字符、`\n` 不会被目标应用当成回车——按行切
 /// 开、行间真发 Return，多行转写才不丢换行（[`inject_text_typed`] 与
-/// 流式打字机共用）。
-fn type_text(enigo: &mut Enigo, text: &str) -> Result<(), String> {
+/// 流式打字机共用）。`progress.added` 按图素簇记账：换行 = 1（一颗 Return），
+/// 失败的 `text()` 调用按 **0** 计——宁可回退时少退留垃圾，不可多退吃用户原文。
+fn type_text(kb: &mut Enigo, text: &str, progress: &mut EditProgress) -> Result<(), String> {
     let mut first = true;
     for line in text.split('\n') {
         if !first {
-            enigo
-                .key(Key::Return, Direction::Click)
+            kb.key(Key::Return, Direction::Click)
                 .map_err(|e| e.to_string())?;
+            progress.added += 1;
         }
         first = false;
         let line = line.strip_suffix('\r').unwrap_or(line);
         if !line.is_empty() {
-            enigo.text(line).map_err(|e| e.to_string())?;
+            kb.text(line).map_err(|e| e.to_string())?;
+            progress.added += grapheme_count(line);
         }
     }
     Ok(())
@@ -223,6 +226,7 @@ pub fn simulate_paste() -> Result<(), String> {
 /// 先于按键，粘贴键失败时图片仍留在剪贴板（[`simulate_paste`] 的调用方同理），
 /// 用户始终可以手动粘贴兜底。
 pub fn paste_image(img: &image::RgbaImage) -> Result<(), String> {
+    let _guard = inject_guard();
     let hyprland = platform::is_hyprland_session();
     crate::clipboard::write_clipboard_image(img)?;
     thread::sleep(Duration::from_millis(if hyprland { 75 } else { 40 }));
@@ -243,41 +247,62 @@ pub(crate) fn stream_typing_allowed(
     stream_setting && inject_mode != "clipboard" && !refine_enabled && !translate_output
 }
 
+/// 全部注入通道共用的串行锁：流式打字机的逐键键入与整体注入（picker 粘贴 /
+/// 会话终稿）并发时两路 enigo 会交织进同一输入框，锁内一次只发一路。锁序：
+/// 打字机句柄锁 → 本锁（无反序路径）。
+static INJECT_LOCK: Mutex<()> = Mutex::new(());
+
+fn inject_guard() -> std::sync::MutexGuard<'static, ()> {
+    INJECT_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 图素簇计数：退格契约 =「目标应用一次 Backspace 删一个图素簇」（DirectWrite /
+/// RichEdit / 浏览器皆如此）。按 Unicode char 计会把 ZWJ emoji / 组合附标
+/// 多退，吃掉共享前缀甚至用户原文。
+fn grapheme_count(s: &str) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    s.graphemes(true).count()
+}
+
+/// 已发出的按键进度（图素簇口径）：部分失败时据此整段回退，绝不按旧记账
+/// 多退。`added` 里失败的 `text()` 调用按 0 计（见 [`type_text`]）。
+#[derive(Default)]
+struct EditProgress {
+    backspaces: usize,
+    added: usize,
+}
+
 /// 差分计划（纯函数）：把 `typed`（已打进焦点的内容）改成 `target` 需要
-/// 退格的字符数 + 追加的尾巴。共享前缀原地不动；分叉处快速退格再重打——
-/// 流式语音输入法「中间词修改」的实现口径。
+/// 退格的图素簇数 + 追加的尾巴。共享前缀原地不动；分叉处快速退格再重打——
+/// 流式语音输入法「中间词修改」的实现口径。分界落在图素簇中间时整簇重打
+/// （簇内不可拆；退格只在行尾生效，共享后缀不挪光标去保）。
 pub(crate) fn edit_plan(typed: &str, target: &str) -> (usize, String) {
-    let typed_chars: Vec<char> = typed.chars().collect();
-    let target_chars: Vec<char> = target.chars().collect();
+    use unicode_segmentation::UnicodeSegmentation;
+    let typed_g: Vec<&str> = typed.graphemes(true).collect();
+    let target_g: Vec<&str> = target.graphemes(true).collect();
     let mut shared = 0;
-    while shared < typed_chars.len()
-        && shared < target_chars.len()
-        && typed_chars[shared] == target_chars[shared]
+    while shared < typed_g.len()
+        && shared < target_g.len()
+        && typed_g[shared] == target_g[shared]
     {
         shared += 1;
     }
-    (
-        typed_chars.len() - shared,
-        target_chars[shared..].iter().collect(),
-    )
+    (typed_g.len() - shared, target_g[shared..].concat())
 }
 
-/// 应用一次差分：`backspaces` 个退格 + 追加 `tail`（走 [`type_text`]，多行
-/// 真发 Return）。
-fn apply_edit(backspaces: usize, tail: &str) -> Result<(), String> {
-    if backspaces > 0 {
-        let mut enigo =
-            Enigo::new(&Settings::default()).map_err(|e| format!("keyboard backend failed: {e}"))?;
-        for _ in 0..backspaces {
-            enigo
-                .key(Key::Backspace, Direction::Click)
-                .map_err(|e| e.to_string())?;
-        }
-    }
-    if !tail.is_empty() {
-        inject_text_typed(tail)?;
+fn press_backspaces(kb: &mut Enigo, n: usize, progress: &mut EditProgress) -> Result<(), String> {
+    for _ in 0..n {
+        kb.key(Key::Backspace, Direction::Click)
+            .map_err(|e| e.to_string())?;
+        progress.backspaces += 1;
     }
     Ok(())
+}
+
+/// 整段退 `n` 个图素簇（回退 / 取消用）。**调用方须已持 [`INJECT_LOCK`]**
+/// （[`FocusTypewriter::update`] / [`FocusTypewriter::abort`]），函数内不重入锁。
+fn backspace_n(kb: &mut Enigo, n: usize) -> Result<(), String> {
+    press_backspaces(kb, n, &mut EditProgress::default())
 }
 
 /// 流式打字机：把逐步增长 / 修订的转写假设逐字打进焦点窗口。增量到达走
@@ -285,7 +310,7 @@ fn apply_edit(backspaces: usize, tail: &str) -> Result<(), String> {
 /// 取消 / 失败走 [`Self::abort`] 整段退掉——「绝不注入用户已取消的文本」。
 /// 与 `inject.mode=type` 同一注入通道（enigo unicode），不碰剪贴板。
 pub(crate) struct FocusTypewriter {
-    /// 已打进目标窗口的内容（剥除控制字符后），退格数按其字符数计。
+    /// 已打进目标窗口的内容（控制字符剥除 + 换行归一后），退格数按图素簇计。
     typed: String,
     /// `abort` / 应用失败后置位：此后 [`Self::update`] 一律空操作。
     stopped: bool,
@@ -299,27 +324,28 @@ impl FocusTypewriter {
         }
     }
 
-    /// 新假设到达：差分应用（退格修订 + 追加）。应用失败会尽力整段退掉并
-    /// `stopped`（不留半截文本），返回 `Err` 供调用方记日志。
+    /// 新假设到达：差分应用（退格修订 + 追加）。应用失败按**实际按键进度**
+    /// 整段回退并 `stopped`（绝不按旧记账多退），返回 `Err` 供调用方记日志。
     pub(crate) fn update(&mut self, hypothesis: &str) -> Result<(), String> {
         if self.stopped {
             return Ok(());
         }
-        let target = strip_control_chars(hypothesis);
+        // 换行归一：`type_text` 每个 `\n` 只发一颗 Return，记账必须与击键
+        // 一致（`\r\n` 若按 2 字符计会多退一格）。
+        let target = strip_control_chars(hypothesis)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
         if target == self.typed {
             return Ok(());
         }
+        let _guard = inject_guard();
         let (backspaces, tail) = edit_plan(&self.typed, &target);
-        match apply_edit(backspaces, &tail) {
+        match self.apply(backspaces, &tail) {
             Ok(()) => {
                 self.typed = target;
                 Ok(())
             }
-            Err(e) => {
-                self.undo_inner();
-                self.stopped = true;
-                Err(e)
-            }
+            Err(e) => Err(e),
         }
     }
 
@@ -330,17 +356,57 @@ impl FocusTypewriter {
 
     /// 取消 / 显式回退：整段退掉已打内容，之后 [`Self::update`] 一律空操作。
     pub(crate) fn abort(&mut self) {
-        self.undo_inner();
-    }
-
-    fn undo_inner(&mut self) {
-        let backspaces = self.typed.chars().count();
+        let _guard = inject_guard();
+        let on_screen = grapheme_count(&self.typed);
         self.typed.clear();
         self.stopped = true;
-        if backspaces == 0 {
+        self.undo_screen(on_screen);
+    }
+
+    /// 同步键入（刻意不 `spawn_blocking`）：增量必须按到达顺序落地，异步派发
+    /// 会把修订打乱序；Enigo 每次新建而非长期持有（X11 后端非 `Send`，跨
+    /// await 持有会破坏 `SharedTypewriter` 的 `Send`）。
+    fn apply(&mut self, backspaces: usize, tail: &str) -> Result<(), String> {
+        let mut progress = EditProgress::default();
+        let mut kb = match Enigo::new(&Settings::default()) {
+            Ok(kb) => kb,
+            Err(e) => {
+                return Err(self.recover(progress, format!("keyboard backend failed: {e}")));
+            }
+        };
+        let result = press_backspaces(&mut kb, backspaces, &mut progress)
+            .and_then(|_| type_text(&mut kb, tail, &mut progress));
+        match result {
+            Ok(()) => Ok(()),
+            Err(e) => Err(self.recover(progress, e)),
+        }
+    }
+
+    /// 部分失败整段回退：屏幕实际内容 = typed − 已退格 + 已追加（失败的
+    /// `text()` 调用按 0 计）。宁可少退留垃圾，不可多退吃用户原文。
+    fn recover(&mut self, progress: EditProgress, cause: String) -> String {
+        let on_screen = grapheme_count(&self.typed)
+            .saturating_sub(progress.backspaces)
+            .saturating_add(progress.added);
+        self.typed.clear();
+        self.stopped = true;
+        self.undo_screen(on_screen);
+        cause
+    }
+
+    /// 尽力退掉屏幕上 `on_screen` 个图素簇（调用方须已持 [`INJECT_LOCK`]）。
+    fn undo_screen(&mut self, on_screen: usize) {
+        if on_screen == 0 {
             return;
         }
-        if let Err(e) = apply_edit(backspaces, "") {
+        let mut kb = match Enigo::new(&Settings::default()) {
+            Ok(kb) => kb,
+            Err(e) => {
+                log::warn!("typewriter undo failed: keyboard backend failed: {e}");
+                return;
+            }
+        };
+        if let Err(e) = backspace_n(&mut kb, on_screen) {
             log::warn!("typewriter undo failed: {e}");
         }
     }
@@ -377,7 +443,7 @@ mod tests {
         assert_eq!(strip_control_chars("好\u{9b}嗯"), "好嗯");
     }
 
-    /// 差分口径：稳定前缀不动，分叉处退格重打，退格数按字符计（CJK 同价）。
+    /// 差分口径：稳定前缀不动，分叉处退格重打，退格数按图素簇计（CJK 同价）。
     #[test]
     fn edit_plan_keeps_shared_prefix_and_retypes_divergence() {
         // 纯追加：不退格。
@@ -397,6 +463,21 @@ mod tests {
         assert_eq!(edit_plan("abc", ""), (3, String::new()));
         assert_eq!(edit_plan("", "abc"), (0, "abc".to_string()));
         assert_eq!(edit_plan("同", "同"), (0, String::new()));
+    }
+
+    /// 退格契约 = 目标应用一次 Backspace 删一个图素簇：组合附标 / ZWJ emoji
+    /// 各算一簇，绝不按标量多退。
+    #[test]
+    fn edit_plan_counts_grapheme_clusters_not_scalars() {
+        // "cafe" + 组合尖音符 = 4 簇（é 算一簇），差分退 1 簇重打 "e"。
+        assert_eq!(edit_plan("cafe\u{301}", "cafe"), (1, "e".to_string()));
+        // ZWJ 家庭 emoji = 1 簇（5 个标量），修订只退 1 格。
+        assert_eq!(
+            edit_plan("前缀👨\u{200d}👩\u{200d}👧", "前缀新"),
+            (1, "新".to_string())
+        );
+        assert_eq!(grapheme_count("👨\u{200d}👩\u{200d}👧"), 1);
+        assert_eq!(grapheme_count("cafe\u{301}"), 4);
     }
 
     /// 启用口径：仅纯转写 + 非仅剪贴板 + 设置开（设计取舍：润色 / 翻译是

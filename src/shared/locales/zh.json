@@ -538,7 +538,7 @@
     "emptyClipboard": "暂无最近复制。复制文字或图片后会出现在这里。",
     "imageEntry": "图片",
     "insertImage": "以图片插入",
-    "hint": "←→ 切换页签 · ↑↓ 选择 · Enter 插入 · Delete 删除 · Esc 收起",
+    "hint": "←→ 切换页签 · ↑↓ 选择 · Enter 插入 · Shift+Enter 插图片 · Delete 删除 · Esc 收起",
     "resizeHint": "拖动调整面板宽度",
     "insertFailed": "插入失败，内容已复制到剪贴板，可手动粘贴",
     "pin": "固定到常用词",

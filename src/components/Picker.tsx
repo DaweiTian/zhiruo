@@ -53,7 +53,7 @@ interface FlatItem {
   key: string
   kind: 'snippet' | 'clipboard'
   text: string
-  /** 条目寻址键：文本 / 双载荷条目 = 正文，图片条目 = 文件名。删除 / 固定用。 */
+  /** 条目寻址键（= Rust `key()`）：文本 = 正文，图片 / 双载荷 = 文件名。删除 / 固定用。 */
   entryKey: string
   /** 有图条目（图片 / 双载荷）的文件名，「以图片插入」用。 */
   imageKey?: string
@@ -197,9 +197,12 @@ export function Picker() {
   const clipboardItems = useMemo<FlatItem[]>(
     () =>
       clipboard.map((entry, index) => {
+        const hasText = entry.text !== ''
         // `both`（图文双载荷）与旧宿主「kind 缺省但带 image」的宽容判定：
-        // 有正文走双载荷语义（正文插文本），纯图片才整行走图片插入。
-        const isBoth = entry.kind === 'both' || (entry.kind !== 'image' && Boolean(entry.image))
+        // 有正文走双载荷语义（正文插文本），无正文一律按纯图片（删除 / 插入
+        // 按文件名寻址，防 entryKey 落空串——0.19.2 审查 minor）。
+        const isBoth =
+          (entry.kind === 'both' || (entry.kind !== 'image' && Boolean(entry.image))) && hasText
         const isImage = !isBoth && (entry.kind === 'image' || Boolean(entry.image))
         return {
           // 序号兜底唯一性：时间戳 + 前缀可能撞车（同毫秒、同前 24 字符）。
@@ -207,7 +210,8 @@ export function Picker() {
           kind: 'clipboard' as const,
           // 图片条目正文为空串：显示标签替身（缩略图才是主体）。
           text: isImage ? t('picker.imageEntry') : entry.text,
-          entryKey: isImage ? (entry.image ?? '') : entry.text,
+          // 有图条目（纯图 / 双载荷）按文件名寻址（= Rust `key()`），纯文按正文。
+          entryKey: isImage || isBoth ? (entry.image ?? '') : entry.text,
           imageKey: entry.image,
           thumb: entry.thumb,
           isImage,
@@ -320,7 +324,7 @@ export function Picker() {
         return
       }
       void window.electronAPI
-        .pinClipboardEntry(item.text)
+        .pinClipboardEntry(item.text, item.entryKey)
         .then(() => toast.success(t('picker.pinned')))
         .catch(() => toast.error(t('picker.actionFailed')))
     },
@@ -370,7 +374,13 @@ export function Picker() {
         setTouchedIndex(items.length - 1)
       } else if (event.key === 'Enter') {
         event.preventDefault()
-        insert(items[Math.min(selectedIndex, items.length - 1)])
+        const item = items[Math.min(selectedIndex, items.length - 1)]
+        // Shift+Enter：双载荷条目「以图片插入」的键盘等价（缩略图点击）。
+        if (event.shiftKey && item?.isBoth && item.imageKey) {
+          insertImage(item)
+        } else {
+          insert(item)
+        }
       } else if (event.key === 'Delete') {
         event.preventDefault()
         remove(items[Math.min(selectedIndex, items.length - 1)])
@@ -378,7 +388,7 @@ export function Picker() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [items, selectedIndex, insert, remove, close, switchTab, activeTab])
+  }, [items, selectedIndex, insert, insertImage, remove, close, switchTab, activeTab])
 
   // 选中项滚进可视区（单页签一个滚动容器）。
   useEffect(() => {

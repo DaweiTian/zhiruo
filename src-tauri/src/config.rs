@@ -603,7 +603,11 @@ pub struct InjectConfig {
     pub mode: String,
     /// 流式打字机（`inject.streamTyping`）：ASR 增量逐段打进焦点。缺省开；
     /// 仅纯转写 + 非「仅剪贴板」模式生效（`inject::stream_typing_allowed`）。
-    #[serde(default = "default_stream_typing")]
+    /// 宽容加载（[`de_lenient_stream_typing`]）：手改非法值退缺省，不拖垮整段。
+    #[serde(
+        default = "default_stream_typing",
+        deserialize_with = "de_lenient_stream_typing"
+    )]
     pub stream_typing: bool,
 }
 
@@ -630,6 +634,17 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(normalize_inject_mode(value.as_str().unwrap_or("")).unwrap_or_else(default_inject_mode))
+}
+
+/// `streamTyping` 宽容反序列化：非布尔值退缺省开——与 `mode` 的逐字段宽容
+/// 同一纪律，避免 [`de_lenient_inject`] 的整段 `unwrap_or_default` 把一个
+/// 字段的类型错放大成整段重置（连 `mode` 一起丢回 `auto`）。
+fn de_lenient_stream_typing<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or_else(default_stream_typing))
 }
 
 /// `inject` 段整体宽容：段形状非法（不是对象 / 字段类型错）退默认而不拖垮
@@ -1808,6 +1823,10 @@ mod tests {
         // 旧配置没有 `streamTyping`：按缺省开读，老用户升上来即得打字机。
         assert!(parse(r#"{"inject":{"mode":"type"}}"#).stream_typing);
         assert!(!parse(r#"{"inject":{"streamTyping":false}}"#).stream_typing);
+        // 非法布尔值退缺省开，且不牵连 `mode`（逐字段宽容，整段不重置）。
+        let parsed = parse(r#"{"inject":{"mode":"type","streamTyping":"yes"}}"#);
+        assert_eq!(parsed.mode, "type");
+        assert!(parsed.stream_typing);
     }
 
     #[test]

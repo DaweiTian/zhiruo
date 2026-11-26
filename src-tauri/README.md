@@ -475,8 +475,9 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   轮询 + 内容比对；**自写抑制**（`mark_self_write` / `mark_self_write_image`，
   内容指纹基线 + 图片回声窗）让 `translate.rs` / `inject.rs` 的写剪贴板不进
   历史（自产自销）。隐私：「启用剪贴板采集」总开关 + 设置页一键清空（连图片
-  文件一起清）、面板单条删除（`remove_entry` 按条目键寻址：文本 / 双载荷 =
-  正文、图片 = 文件名）；不进日志、不上传。save 后清孤儿图片文件。
+  文件一起清）、面板单条删除（`remove_entry` 按条目键寻址：文本 = 正文、
+  图片 / 双载荷 = 文件名——双载荷按正文寻址会与同正文文本条目撞键）；
+  不进日志、不上传。save 后清孤儿图片文件。
 - `src/picker.rs` - 快速插入面板编排（鼠标侧键 X1/X2 唤出，label `picker`）：
   开关语义 toggle、贴指针弹出（`OverlayFrame` 工作区夹取，约 320×380）、`picker-update`
   事件下发常用词 + 最近剪贴板（挂载拉 `get_picker_data` 兜底首开竞态）；落点

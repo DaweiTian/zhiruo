@@ -538,7 +538,7 @@
     "emptyClipboard": "Nothing copied yet. Copied text and images will show up here.",
     "imageEntry": "Image",
     "insertImage": "Insert as image",
-    "hint": "←→ switch tab · ↑↓ move · Enter insert · Delete remove · Esc close",
+    "hint": "←→ switch tab · ↑↓ move · Enter insert · Shift+Enter insert as image · Delete remove · Esc close",
     "resizeHint": "Drag to resize the panel width",
     "insertFailed": "Insert failed — the content is on your clipboard, paste it manually",
     "pin": "Pin to snippets",

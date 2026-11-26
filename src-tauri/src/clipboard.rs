@@ -132,13 +132,12 @@ impl ClipboardEntry {
         self.image.is_some()
     }
 
-    /// 唯一键：文本 = 正文，图片 = 文件名。去重置顶 / 删除寻址共用。
-    /// 双载荷条目按正文寻址（图片文件名经 `image` 字段单独走
-    /// [`load_entry_image`]，不依赖条目键）。极端碰撞（文本正文恰好等于
-    /// 某图片文件名）会让一次删除多删一条，文本内容与 `<32 hex>.png`
-    /// 同形的概率可忽略，接受。
+    /// 唯一键：文本 = 正文，图片 / 双载荷 = 文件名（内容寻址唯一——双载荷若
+    /// 按正文寻址会与同正文的文本条目撞键，一次删除 / 固定误伤两条）。去重
+    /// 置顶 / 删除 / 固定寻址共用。极端碰撞（文本正文恰好等于某图片文件名）
+    /// 会让一次删除多删一条，文本内容与 `<32 hex>.png` 同形的概率可忽略，接受。
     pub(crate) fn key(&self) -> &str {
-        if self.is_image() {
+        if self.has_image() {
             self.image.as_deref().unwrap_or("")
         } else {
             &self.text
@@ -317,8 +316,13 @@ pub(crate) fn load_entry_image(key: &str) -> Result<image::RgbaImage, String> {
     decode_png(&bytes)
 }
 
-/// 图片条目的缩略图 data URL（面板预览）。文件缺失返回 `None`（面板显示占位）。
+/// 图片条目的缩略图 data URL（面板预览）。键形状非法 / 文件缺失返回 `None`
+/// （面板显示占位）——入参先过 [`is_valid_image_key`]，防篡改 JSON 里的
+/// 路径型 `image` 拼出目录外的 `*.thumb.png`（与 [`load_entry_image`] 同闸）。
 pub(crate) fn image_thumb_data_url(image_name: &str) -> Option<String> {
+    if !is_valid_image_key(image_name) {
+        return None;
+    }
     let thumb = thumb_name(image_name)?;
     let bytes = fs::read(images_dir().join(thumb)).ok()?;
     use base64::Engine;
@@ -440,7 +444,7 @@ pub(crate) fn observe_text_with_image(text: &str, img: &image::RgbaImage) {
         return;
     }
     let id = image_id(img.as_raw());
-    if suppress_as_seen(text_fingerprint(text), false) {
+    if suppressed_as_own_write(text, img) {
         return;
     }
     if let Err(e) = store_image_files(&id, img) {
@@ -453,10 +457,15 @@ pub(crate) fn observe_text_with_image(text: &str, img: &image::RgbaImage) {
     let _guard = CLIPBOARD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let mut store = load_unlocked();
     let name = format!("{id}.png");
-    // 去重置顶：同正文或同图片名（同一次复制的两个身份）任一命中都算重复。
-    store
-        .items
-        .retain(|item| item.text != text && item.image.as_deref() != Some(name.as_str()));
+    // 去重置顶：同图（同一次复制的渲染）与同正文的旧双载荷都算重复；同正文
+    // 的**纯文本**条目是另一种载荷（键不撞，见 [`ClipboardEntry::key`]），保留
+    // 共存——文本与图都留住。
+    store.items.retain(|item| {
+        if item.image.as_deref() == Some(name.as_str()) {
+            return false;
+        }
+        !(item.text == text && item.has_image())
+    });
     store.items.insert(
         0,
         ClipboardEntry {
@@ -472,6 +481,25 @@ pub(crate) fn observe_text_with_image(text: &str, img: &image::RgbaImage) {
     if let Err(e) = save_unlocked(&store) {
         log::warn!("clipboard: save failed: {e}");
     }
+}
+
+/// 双载荷观察的自写抑制：文本 / 图片两种指纹 + 图片回声窗都认——自家粘贴
+/// 的图可能被剪贴板管理器补齐文本 / 表格格式混成双载荷形态，只比文本指纹
+/// 会漏抑制（0.19.2 审查 minor）。
+fn suppressed_as_own_write(text: &str, img: &image::RgbaImage) -> bool {
+    {
+        let echo = IMAGE_ECHO_UNTIL.lock().unwrap_or_else(PoisonError::into_inner);
+        if echo.map_or(false, |until| Instant::now() < until) {
+            return true;
+        }
+    }
+    {
+        let last = LAST_OBSERVED.lock().unwrap_or_else(PoisonError::into_inner);
+        if *last == Some(image_fingerprint(img.as_raw())) {
+            return true;
+        }
+    }
+    suppress_as_seen(text_fingerprint(text), false)
 }
 
 /// 图片采集的唯一入口：闸（尺寸 / 像素）、基线、去重置顶入库（PNG + 缩略图
@@ -497,18 +525,29 @@ pub(crate) fn observe_image(img: &image::RgbaImage) {
     let _guard = CLIPBOARD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let mut store = load_unlocked();
     let name = format!("{id}.png");
-    store.items.retain(|item| item.image.as_deref() != Some(name.as_str()));
-    store.items.insert(
-        0,
-        ClipboardEntry {
-            text: String::new(),
-            kind: "image".into(),
-            image: Some(name),
-            width: Some(w),
-            height: Some(h),
-            timestamp: now_ms(),
-        },
-    );
+    // 同图已入库（纯图 / 双载荷）：原样置顶——双载荷的正文半份绝不因再次
+    // 复制同一渲染而被纯图挤掉（0.19.2 审查 minor）。
+    if let Some(pos) = store
+        .items
+        .iter()
+        .position(|item| item.image.as_deref() == Some(name.as_str()))
+    {
+        let mut item = store.items.remove(pos);
+        item.timestamp = now_ms();
+        store.items.insert(0, item);
+    } else {
+        store.items.insert(
+            0,
+            ClipboardEntry {
+                text: String::new(),
+                kind: "image".into(),
+                image: Some(name),
+                width: Some(w),
+                height: Some(h),
+                timestamp: now_ms(),
+            },
+        );
+    }
     store.items.truncate(limit);
     if let Err(e) = save_unlocked(&store) {
         log::warn!("clipboard: save failed: {e}");
@@ -587,8 +626,9 @@ fn document_like_copy() -> bool {
     let Some(html_id) = clipboard_win::register_format("HTML Format") else {
         return false;
     };
-    // 只看头部 64 KB：`<table>` 在 CF_HTML 片段开头，超大表格不整份读进来。
-    let mut head = vec![0u8; 64 * 1024];
+    // 只看头部 256 KB：`<table>` 在 CF_HTML 片段开头，超大表格不整份读进来
+    // （`raw::get` 对小缓冲静默截断，缓冲给足常见前置样式余量）。
+    let mut head = vec![0u8; 256 * 1024];
     match clipboard_win::raw::get(u32::from(html_id), &mut head) {
         Ok(len) => html_contains_table(&head[..len]),
         Err(_) => false,
@@ -991,21 +1031,46 @@ mod tests {
         assert!(!dual_capture("附图说明", false));
     }
 
-    /// 双载荷条目按正文寻址（图片文件名走 `image` 字段），且不算纯图片
-    /// （面板据此给「固定」并让正文点击走文本插入）。
+    /// 双载荷条目按**图片名**寻址（与纯图同轨），且不算纯图片（面板据此给
+    /// 「固定」并让正文点击走文本插入）。
     #[test]
-    fn dual_entries_key_by_text_and_keep_pin_affordance() {
+    fn dual_entries_key_by_image_name_and_keep_pin_affordance() {
+        let name = format!("{}.png", "ab".repeat(16));
         let entry = ClipboardEntry {
             text: "张伟\t李四".into(),
             kind: "both".into(),
-            image: Some(format!("{}.png", "ab".repeat(16))),
+            image: Some(name.clone()),
             width: Some(100),
             height: Some(30),
             timestamp: 0,
         };
         assert!(!entry.is_image());
         assert!(entry.has_image());
-        assert_eq!(entry.key(), "张伟\t李四");
+        assert_eq!(entry.key(), name);
+    }
+
+    /// 同正文的文本条目与双载荷条目键必须不同（正文 vs 图片名）——否则一次
+    /// 删除 / 固定会误伤两条（0.19.2 审查 major）。
+    #[test]
+    fn same_text_entries_do_not_share_keys_across_kinds() {
+        let text_entry = ClipboardEntry {
+            text: "T".into(),
+            kind: "text".into(),
+            image: None,
+            width: None,
+            height: None,
+            timestamp: 0,
+        };
+        let both_entry = ClipboardEntry {
+            text: "T".into(),
+            kind: "both".into(),
+            image: Some(format!("{}.png", "cd".repeat(16))),
+            width: None,
+            height: None,
+            timestamp: 0,
+        };
+        assert_eq!(text_entry.key(), "T");
+        assert_ne!(text_entry.key(), both_entry.key());
     }
 
     /// 旧 JSON 无 `kind` / `image` 读成文本条目；`both` 形状完整往返。
@@ -1018,7 +1083,7 @@ mod tests {
         let entry = &store.items[0];
         assert_eq!(entry.kind, "both");
         assert!(entry.has_image());
-        assert_eq!(entry.key(), "单元格");
+        assert_eq!(entry.key(), "a.png");
     }
 
     #[test]

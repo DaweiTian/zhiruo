@@ -1213,6 +1213,17 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
                     let typewriter = typing_guard.handle();
                     let session_id = session_id.clone();
                     move |partial: &str| {
+                        // 会话被取消后增量一律静默：不再刷 HUD（否则把取消后的
+                        // idle 盖回 processing）、不再键入，已打内容整段退掉。
+                        if !session_still_owned(&app, &session_id) {
+                            if let Some(tw) = &typewriter {
+                                let mut tw = tw.lock().unwrap_or_else(PoisonError::into_inner);
+                                if !tw.stopped() {
+                                    tw.abort();
+                                }
+                            }
+                            return;
+                        }
                         crate::events::overlay_update(
                             &app,
                             &serde_json::json!({
@@ -1223,15 +1234,10 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
                         );
                         if let Some(tw) = &typewriter {
                             let mut tw = tw.lock().unwrap_or_else(PoisonError::into_inner);
-                            if tw.stopped() {
-                                return;
-                            }
-                            if !session_still_owned(&app, &session_id) {
-                                tw.abort();
-                                return;
-                            }
-                            if let Err(e) = tw.update(partial) {
-                                log::warn!("stream typing failed: {e}");
+                            if !tw.stopped() {
+                                if let Err(e) = tw.update(partial) {
+                                    log::warn!("stream typing failed: {e}");
+                                }
                             }
                         }
                     }
@@ -1379,6 +1385,11 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
             } else if let Err(e) = tw.finish(&final_text) {
                 log::warn!("typewriter finish failed ({e}); falling back to whole-text inject");
                 typewriter_committed = false;
+            } else if !session_still_owned(app, &session_id) {
+                // 差分键入期间被取消：整段退掉——「绝不注入用户已取消的文本」
+                // 对流式收尾的这段窗口同样成立。
+                tw.abort();
+                return Err(ERR_NOT_RECORDING.into());
             }
         }
     }
@@ -2485,8 +2496,8 @@ pub fn clear_clipboard_history(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 删除单条剪贴板历史（按条目键定位：文本条目键即正文、图片条目键即文件名，
-/// 采集去重同一口径）。面板开着时刷新列表。
+/// 删除单条剪贴板历史（按条目键定位：文本条目键即正文、图片 / 双载荷条目
+/// 键即文件名，采集去重同一口径）。面板开着时刷新列表。
 #[tauri::command]
 pub fn delete_clipboard_entry(app: AppHandle, key: String) -> Result<(), String> {
     crate::clipboard::remove_entry(&key)?;
@@ -2500,12 +2511,15 @@ pub fn delete_clipboard_entry(app: AppHandle, key: String) -> Result<(), String>
 /// （产品定稿 0.11）。校验纪律同 [`confirm_snippet_candidate`]（1–256 字符、
 /// 去重、上限 100 条）；常用词先落、剪贴板后删，第二步失败（文件 I/O）只
 /// 记日志不报错——固定的目标（进常用词）已达成，残留的剪贴板条目面板里
-/// 仍可见可删，不会凭空消失。返回更新后的常用词列表。
+/// 仍可见可删，不会凭空消失。`key` = 条目寻址键（文本 = 正文、图片 /
+/// 双载荷 = 文件名）；缺省回退 `text`（纯文本条目两者同值）。返回更新后
+/// 的常用词列表。
 #[tauri::command]
 pub fn pin_clipboard_entry(
     app: AppHandle,
     state: State<AppState>,
     text: String,
+    key: Option<String>,
 ) -> Result<Vec<String>, String> {
     // 图片条目不能变文本常用词（其键形如 `<32 hex>.png`）；面板已不给图片
     // 出「固定」按钮，这里兜 invoke 边界。
@@ -2530,8 +2544,10 @@ pub fn pin_clipboard_entry(
         list.push(entry);
         Ok(())
     })?;
-    // 剪贴板条目按条目键存取（文本 = 原文不 trim，图片 = 文件名），删除同键匹配。
-    if let Err(e) = crate::clipboard::remove_entry(&text) {
+    // 剪贴板条目按条目键存取（文本 = 原文不 trim，图片 / 双载荷 = 文件名），
+    // 删除同键匹配。
+    let remove_key = key.as_deref().unwrap_or(&text);
+    if let Err(e) = crate::clipboard::remove_entry(remove_key) {
         log::warn!("pin_clipboard_entry: clipboard remove failed: {e}");
     }
     if crate::picker::is_open() {

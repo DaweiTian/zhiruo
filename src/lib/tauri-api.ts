@@ -89,7 +89,7 @@ export interface PickerClipboardEntry {
   timestamp: number
   /** 条目类型：文本 / 图片 / 图文双载荷（Excel、WPS 复制单元格；旧宿主缺省按 `text`）。 */
   kind?: 'text' | 'image' | 'both'
-  /** 图片条目键（`<指纹>.png`），删除 / 插入寻址用（双载荷条目删除按正文寻址）。 */
+  /** 有图条目键（`<指纹>.png`）：纯图 / 双载荷的删除、固定与图片插入寻址用。 */
   image?: string
   /** 图片像素宽高。 */
   width?: number
@@ -337,9 +337,12 @@ export const tauriApi = {
     invoke<string[]>('confirm_snippet_candidate', { text }),
   clearClipboardHistory: () => invoke('clear_clipboard_history'),
   // Picker row actions (0.11)：删除剪贴板单条 / 固定（移动）进常用词 / 移除常用词。
-  // `deleteClipboardEntry` 的入参是条目键（文本条目 = 正文，图片条目 = 文件名）。
+  // `deleteClipboardEntry` 的入参是条目键（文本条目 = 正文，图片 / 双载荷 = 文件名）。
   deleteClipboardEntry: (key: string) => invoke('delete_clipboard_entry', { key }),
-  pinClipboardEntry: (text: string) => invoke<string[]>('pin_clipboard_entry', { text }),
+  // `key` = 条目寻址键（固定是移动语义，进常用词后按同键移出剪贴板历史）；
+  // 省略回退 `text`（纯文本条目两者同值）。
+  pinClipboardEntry: (text: string, key?: string) =>
+    invoke<string[]>('pin_clipboard_entry', { text, key }),
   removeUserSnippet: (text: string) => invoke<string[]>('remove_user_snippet', { text }),
   // 文本注入兼容回退（设计 2.2）：注入只落剪贴板 / 失败时的 HUD 软提示。
   onInjectFallback: (cb: (payload: InjectFallbackPayload) => void): Unsub =>

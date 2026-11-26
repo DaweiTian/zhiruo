@@ -529,6 +529,10 @@ describe('inject config normalization', () => {
     expect(normalizeInjectConfig({ mode: 'keybd' as never }).mode).toBe('auto')
     expect(normalizeInjectConfig({}).mode).toBe('auto')
     expect(normalizeInjectConfig().mode).toBe('auto')
+    // streamTyping 缺省开、非法值退回开（与 Rust `default_stream_typing` 同口径）。
+    expect(normalizeInjectConfig().streamTyping).toBe(true)
+    expect(normalizeInjectConfig({ streamTyping: false }).streamTyping).toBe(false)
+    expect(normalizeInjectConfig({ streamTyping: 'yes' as never }).streamTyping).toBe(true)
   })
 })
 

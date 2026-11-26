@@ -383,7 +383,9 @@
       "modePaste": "Paste (Ctrl+V)",
       "modeType": "Type character by character",
       "modeClipboard": "Copy to clipboard only",
-      "modeHelp": "Auto: fall back to typed input when paste errors, then to clipboard-only with a manual-paste hint — it can only catch errors, not a silently ignored keystroke. Typed input never touches the clipboard (multi-line text is entered line by line with real Enters); best for games / remote desktops / English text. Chinese depends on the IME — prefer Paste. In every mode a failed injection leaves the text on the clipboard."
+      "modeHelp": "Auto: fall back to typed input when paste errors, then to clipboard-only with a manual-paste hint — it can only catch errors, not a silently ignored keystroke. Typed input never touches the clipboard (multi-line text is entered line by line with real Enters); best for games / remote desktops / English text. Chinese depends on the IME — prefer Paste. In every mode a failed injection leaves the text on the clipboard.",
+      "streamTyping": "Streaming input (typewriter)",
+      "streamTypingHelp": "Types recognized text into the target app as it is generated, quickly backspacing to fix revised words. Only active for pure transcription (polish / translation off) and any mode except Copy-only; with polish or translation on it falls back to whole-text injection. Streaming uses typed input, with the same IME caveats as the typed mode."
     },
     "troubleshooting": "Troubleshooting",
     "logsDescription": "Logs are stored locally for {{days}} days. Each log file is limited to {{size}} MB. Only warnings and above are recorded, keeping routine chatter off the disk.",
@@ -535,6 +537,7 @@
     "emptySnippets": "No snippets yet. Add them in Settings, pin clipboard entries, or turn on “Learn from history”.",
     "emptyClipboard": "Nothing copied yet. Copied text and images will show up here.",
     "imageEntry": "Image",
+    "insertImage": "Insert as image",
     "hint": "←→ switch tab · ↑↓ move · Enter insert · Delete remove · Esc close",
     "resizeHint": "Drag to resize the panel width",
     "insertFailed": "Insert failed — the content is on your clipboard, paste it manually",

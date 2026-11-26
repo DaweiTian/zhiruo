@@ -217,6 +217,8 @@ const INJECT_MODES: readonly InjectMode[] = ['auto', 'paste', 'type', 'clipboard
 export function normalizeInjectConfig(raw?: Partial<InjectConfig>): InjectConfig {
   return {
     mode: INJECT_MODES.find((mode) => mode === raw?.mode) ?? 'auto',
+    // 缺省 / 非法值按开处理（与 Rust `default_stream_typing` 同一口径）。
+    streamTyping: typeof raw?.streamTyping === 'boolean' ? raw.streamTyping : true,
   }
 }
 

@@ -601,18 +601,27 @@ impl Default for TranslationConfig {
 pub struct InjectConfig {
     #[serde(default = "default_inject_mode", deserialize_with = "de_lenient_inject_mode")]
     pub mode: String,
+    /// 流式打字机（`inject.streamTyping`）：ASR 增量逐段打进焦点。缺省开；
+    /// 仅纯转写 + 非「仅剪贴板」模式生效（`inject::stream_typing_allowed`）。
+    #[serde(default = "default_stream_typing")]
+    pub stream_typing: bool,
 }
 
 impl Default for InjectConfig {
     fn default() -> Self {
         Self {
             mode: default_inject_mode(),
+            stream_typing: default_stream_typing(),
         }
     }
 }
 
 fn default_inject_mode() -> String {
     "auto".into()
+}
+
+fn default_stream_typing() -> bool {
+    true
 }
 
 fn de_lenient_inject_mode<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -1449,6 +1458,9 @@ impl ConfigStore {
                     merged.inject.mode = valid;
                 }
             }
+            if let Some(v) = inject.get("streamTyping").and_then(|v| v.as_bool()) {
+                merged.inject.stream_typing = v;
+            }
         }
 
         if let Some(picker) = partial.get("picker") {
@@ -1793,19 +1805,31 @@ mod tests {
         assert_eq!(parse(r#"{"inject":{"mode":42}}"#).mode, "auto");
         assert_eq!(parse(r#"{"inject":42}"#).mode, "auto");
         assert_eq!(parse(r#"{}"#).mode, "auto");
+        // 旧配置没有 `streamTyping`：按缺省开读，老用户升上来即得打字机。
+        assert!(parse(r#"{"inject":{"mode":"type"}}"#).stream_typing);
+        assert!(!parse(r#"{"inject":{"streamTyping":false}}"#).stream_typing);
     }
 
     #[test]
-    fn inject_section_merges_mode_only() {
+    fn inject_section_merges_fields() {
         let root = temp_root("inject-merge");
         let store = ConfigStore {
             path: root.join("voice-key-config.json"),
         };
         let merged = store.merge(&serde_json::json!({ "inject": { "mode": "clipboard" } })).unwrap();
         assert_eq!(merged.inject.mode, "clipboard");
+        assert!(merged.inject.stream_typing);
         // 非法值保留旧值（与落点 / 侧键同一纪律）。
         let merged = store.merge(&serde_json::json!({ "inject": { "mode": "nope" } })).unwrap();
         assert_eq!(merged.inject.mode, "clipboard");
+        let merged = store
+            .merge(&serde_json::json!({ "inject": { "streamTyping": false } }))
+            .unwrap();
+        assert!(!merged.inject.stream_typing);
+        // 字段缺省不重置另一半。
+        let merged = store.merge(&serde_json::json!({ "inject": { "mode": "type" } })).unwrap();
+        assert_eq!(merged.inject.mode, "type");
+        assert!(!merged.inject.stream_typing);
     }
 
     /// `clipboardLimit` 宽容加载：非法数字 / 字符串 / 超界都不能拖垮整份配置

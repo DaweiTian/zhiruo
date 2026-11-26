@@ -191,7 +191,9 @@ function isPickerConfigDirty(current: AppConfig['picker'], original: AppConfig['
 }
 
 function isInjectConfigDirty(current: AppConfig['inject'], original: AppConfig['inject']): boolean {
-  return normalizeInjectConfig(current).mode !== normalizeInjectConfig(original).mode
+  const a = normalizeInjectConfig(current)
+  const b = normalizeInjectConfig(original)
+  return a.mode !== b.mode || a.streamTyping !== b.streamTyping
 }
 
 /** Select 值 → 注入模式字面量：非法值退回 `auto`（命令边界不可信）。 */
@@ -2598,7 +2600,7 @@ export default function SettingsPage() {
                 onValueChange={(value) =>
                   setConfig((prev) => ({
                     ...prev,
-                    inject: normalizeInjectConfig({ mode: toInjectMode(value) }),
+                    inject: normalizeInjectConfig({ ...prev.inject, mode: toInjectMode(value) }),
                   }))
                 }
               >
@@ -2613,6 +2615,20 @@ export default function SettingsPage() {
                 </SelectContent>
               </Select>
               <p className="text-sm text-muted-foreground">{t('settings.inject.modeHelp')}</p>
+            </div>
+
+            <div className="mt-4">
+              <ToggleRow
+                title={t('settings.inject.streamTyping')}
+                desc={t('settings.inject.streamTypingHelp')}
+                checked={config.inject?.streamTyping ?? true}
+                onChange={(checked) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    inject: normalizeInjectConfig({ ...prev.inject, streamTyping: checked }),
+                  }))
+                }
+              />
             </div>
           </SectionCard>
 

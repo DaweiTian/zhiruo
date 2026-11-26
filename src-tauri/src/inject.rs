@@ -1,6 +1,7 @@
 use crate::platform;
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use std::process::Command;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -11,6 +12,9 @@ use std::time::Duration;
 /// 剥掉绝不能进目标应用的控制字符：C0 里只保留制表 / 换行 / 回车（多行
 /// 转写需要），其余连同 DEL / C1 一并去除——逐字键入到终端时 ESC 序列是
 /// 实打实的注入面（0.15 审计 LOW）。`translate.rs` 写回结果也走这里。
+///
+/// 另含流式打字机（设计 2.3，[`FocusTypewriter`]）：ASR 增量差分打进焦点
+/// （稳定前缀不动、修订退格改），取消 / 出错整段退掉。
 pub(crate) fn strip_control_chars(text: &str) -> String {
     text.chars()
         .filter(|c| matches!(c, '\t' | '\n' | '\r') || !c.is_control())
@@ -71,11 +75,16 @@ fn paste_text(text: &str) -> Result<(), String> {
 
 /// 逐字键入（enigo unicode 输入，不碰剪贴板）：游戏 / 远程桌面 / 屏蔽粘贴
 /// 的输入框。对中文不友好（部分场景依赖 IME 状态），帮助文案已写明。
-/// `enigo.text()` 只发 unicode 字符、`\n` 不会被目标应用当成回车——按行切
-/// 开、行间真发 Return，多行转写才不丢换行。
 fn inject_text_typed(text: &str) -> Result<(), String> {
     let mut enigo =
         Enigo::new(&Settings::default()).map_err(|e| format!("keyboard backend failed: {e}"))?;
+    type_text(&mut enigo, text)
+}
+
+/// `enigo.text()` 只发 unicode 字符、`\n` 不会被目标应用当成回车——按行切
+/// 开、行间真发 Return，多行转写才不丢换行（[`inject_text_typed`] 与
+/// 流式打字机共用）。
+fn type_text(enigo: &mut Enigo, text: &str) -> Result<(), String> {
     let mut first = true;
     for line in text.split('\n') {
         if !first {
@@ -222,6 +231,138 @@ pub fn paste_image(img: &image::RgbaImage) -> Result<(), String> {
     Ok(())
 }
 
+/// 流式打字机的启用口径（纯转写）：设置开 + 非「仅剪贴板」+ 润色 / 翻译都关。
+/// 流式打的是 ASR 直出文本；润色 / 翻译的成稿是整体替换，v1 不掺和——开着
+/// 就自动退回整段注入，打字机不做「先打原文再全量重打」的跳变体验。
+pub(crate) fn stream_typing_allowed(
+    stream_setting: bool,
+    inject_mode: &str,
+    refine_enabled: bool,
+    translate_output: bool,
+) -> bool {
+    stream_setting && inject_mode != "clipboard" && !refine_enabled && !translate_output
+}
+
+/// 差分计划（纯函数）：把 `typed`（已打进焦点的内容）改成 `target` 需要
+/// 退格的字符数 + 追加的尾巴。共享前缀原地不动；分叉处快速退格再重打——
+/// 流式语音输入法「中间词修改」的实现口径。
+pub(crate) fn edit_plan(typed: &str, target: &str) -> (usize, String) {
+    let typed_chars: Vec<char> = typed.chars().collect();
+    let target_chars: Vec<char> = target.chars().collect();
+    let mut shared = 0;
+    while shared < typed_chars.len()
+        && shared < target_chars.len()
+        && typed_chars[shared] == target_chars[shared]
+    {
+        shared += 1;
+    }
+    (
+        typed_chars.len() - shared,
+        target_chars[shared..].iter().collect(),
+    )
+}
+
+/// 应用一次差分：`backspaces` 个退格 + 追加 `tail`（走 [`type_text`]，多行
+/// 真发 Return）。
+fn apply_edit(backspaces: usize, tail: &str) -> Result<(), String> {
+    if backspaces > 0 {
+        let mut enigo =
+            Enigo::new(&Settings::default()).map_err(|e| format!("keyboard backend failed: {e}"))?;
+        for _ in 0..backspaces {
+            enigo
+                .key(Key::Backspace, Direction::Click)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    if !tail.is_empty() {
+        inject_text_typed(tail)?;
+    }
+    Ok(())
+}
+
+/// 流式打字机：把逐步增长 / 修订的转写假设逐字打进焦点窗口。增量到达走
+/// [`Self::update`]（稳定前缀不动，修订退格改），终稿走 [`Self::finish`]，
+/// 取消 / 失败走 [`Self::abort`] 整段退掉——「绝不注入用户已取消的文本」。
+/// 与 `inject.mode=type` 同一注入通道（enigo unicode），不碰剪贴板。
+pub(crate) struct FocusTypewriter {
+    /// 已打进目标窗口的内容（剥除控制字符后），退格数按其字符数计。
+    typed: String,
+    /// `abort` / 应用失败后置位：此后 [`Self::update`] 一律空操作。
+    stopped: bool,
+}
+
+impl FocusTypewriter {
+    pub(crate) fn new() -> Self {
+        Self {
+            typed: String::new(),
+            stopped: false,
+        }
+    }
+
+    /// 新假设到达：差分应用（退格修订 + 追加）。应用失败会尽力整段退掉并
+    /// `stopped`（不留半截文本），返回 `Err` 供调用方记日志。
+    pub(crate) fn update(&mut self, hypothesis: &str) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        let target = strip_control_chars(hypothesis);
+        if target == self.typed {
+            return Ok(());
+        }
+        let (backspaces, tail) = edit_plan(&self.typed, &target);
+        match apply_edit(backspaces, &tail) {
+            Ok(()) => {
+                self.typed = target;
+                Ok(())
+            }
+            Err(e) => {
+                self.undo_inner();
+                self.stopped = true;
+                Err(e)
+            }
+        }
+    }
+
+    /// 终稿收尾：与已打内容的差分（口水词清理等修订同样退格改）。
+    pub(crate) fn finish(&mut self, final_text: &str) -> Result<(), String> {
+        self.update(final_text)
+    }
+
+    /// 取消 / 显式回退：整段退掉已打内容，之后 [`Self::update`] 一律空操作。
+    pub(crate) fn abort(&mut self) {
+        self.undo_inner();
+    }
+
+    fn undo_inner(&mut self) {
+        let backspaces = self.typed.chars().count();
+        self.typed.clear();
+        self.stopped = true;
+        if backspaces == 0 {
+            return;
+        }
+        if let Err(e) = apply_edit(backspaces, "") {
+            log::warn!("typewriter undo failed: {e}");
+        }
+    }
+
+    /// 已有内容打进焦点（终稿据此决定走差分收尾还是整体注入）。
+    pub(crate) fn has_typed(&self) -> bool {
+        !self.typed.is_empty()
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
+    }
+}
+
+/// 多线程共享的打字机句柄（ASR 流回调与会话收尾各持一份）。
+pub(crate) type SharedTypewriter = Arc<Mutex<FocusTypewriter>>;
+
+/// 共享句柄的整段回退（护栏 Drop 用）。
+pub(crate) fn abort_typewriter(tw: &SharedTypewriter) {
+    tw.lock().unwrap_or_else(PoisonError::into_inner).abort();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +375,40 @@ mod tests {
         assert_eq!(strip_control_chars("a\tb\nc\rd"), "a\tb\nc\rd");
         assert_eq!(strip_control_chars("x\u{1b}[31my\u{0}z\u{7f}"), "x[31myz");
         assert_eq!(strip_control_chars("好\u{9b}嗯"), "好嗯");
+    }
+
+    /// 差分口径：稳定前缀不动，分叉处退格重打，退格数按字符计（CJK 同价）。
+    #[test]
+    fn edit_plan_keeps_shared_prefix_and_retypes_divergence() {
+        // 纯追加：不退格。
+        assert_eq!(edit_plan("你好", "你好世界"), (0, "世界".to_string()));
+        // 中间词修订：退掉分叉的一个字，重打新尾巴。
+        assert_eq!(
+            edit_plan("今天天气好", "今天天气不错"),
+            (1, "不错".to_string())
+        );
+        // 整段替换。
+        assert_eq!(edit_plan("abc", "xyz"), (3, "xyz".to_string()));
+        // 终稿比流式末尾少了空白（trim / 口水词清理）：只退格。
+        assert_eq!(edit_plan("你好 ", "你好"), (1, String::new()));
+        // 退格只在行尾生效：共享后缀不挪光标去保，整段退掉再重打尾巴。
+        assert_eq!(edit_plan("嗯啊好", "好"), (3, "好".to_string()));
+        // 退化输入。
+        assert_eq!(edit_plan("abc", ""), (3, String::new()));
+        assert_eq!(edit_plan("", "abc"), (0, "abc".to_string()));
+        assert_eq!(edit_plan("同", "同"), (0, String::new()));
+    }
+
+    /// 启用口径：仅纯转写 + 非仅剪贴板 + 设置开（设计取舍：润色 / 翻译是
+    /// 成稿整体替换，不掺进流式）。
+    #[test]
+    fn stream_typing_requires_pure_transcription_mode() {
+        assert!(stream_typing_allowed(true, "auto", false, false));
+        assert!(stream_typing_allowed(true, "paste", false, false));
+        assert!(stream_typing_allowed(true, "type", false, false));
+        assert!(!stream_typing_allowed(false, "auto", false, false));
+        assert!(!stream_typing_allowed(true, "clipboard", false, false));
+        assert!(!stream_typing_allowed(true, "auto", true, false));
+        assert!(!stream_typing_allowed(true, "auto", false, true));
     }
 }

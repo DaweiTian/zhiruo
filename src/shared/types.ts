@@ -217,6 +217,8 @@ export type InjectMode = 'auto' | 'paste' | 'type' | 'clipboard'
 /** 文本注入兼容回退配置（`inject` 段）。 */
 export interface InjectConfig {
   mode: InjectMode
+  /** 流式打字机：ASR 增量逐段打进焦点（仅纯转写生效，见 Rust `stream_typing_allowed`）。 */
+  streamTyping: boolean
 }
 
 export interface AppConfig {

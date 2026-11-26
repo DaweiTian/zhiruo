@@ -17,6 +17,7 @@ use crate::updater::UpdateInfo;
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, State,
     WebviewWindow,
@@ -1087,6 +1088,30 @@ pub async fn stop_session_internal<R: tauri::Runtime>(
     }
 }
 
+/// 流式打字机的自动回退护栏：`stop_session_inner` 任何提前返回（错误、
+/// 取消、会话易主）都把已打进焦点的流式文本整段退掉——「绝不注入用户已
+/// 取消的文本」对流式路径同样成立。正常收尾走 [`Self::disarm`] 解除后
+/// 显式差分收尾（[`inject::FocusTypewriter::finish`]）。
+struct TypewriterUndoGuard(Option<inject::SharedTypewriter>);
+
+impl TypewriterUndoGuard {
+    fn handle(&self) -> Option<inject::SharedTypewriter> {
+        self.0.clone()
+    }
+
+    fn disarm(&mut self) -> Option<inject::SharedTypewriter> {
+        self.0.take()
+    }
+}
+
+impl Drop for TypewriterUndoGuard {
+    fn drop(&mut self) {
+        if let Some(tw) = self.0.take() {
+            inject::abort_typewriter(&tw);
+        }
+    }
+}
+
 async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<String, String> {
     let state = app.state::<AppState>();
 
@@ -1142,6 +1167,19 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
         (wav, duration_ms)
     };
 
+    // 流式打字机（纯转写，`inject.streamTyping`）：ASR 增量边到边打进焦点，
+    // 中间词修订快速退格改。护栏见 `TypewriterUndoGuard`——任何提前返回
+    // （错误 / 取消 / 会话易主）都把已打内容整段退掉。
+    let mut typing_guard = TypewriterUndoGuard(
+        inject::stream_typing_allowed(
+            config.inject.stream_typing,
+            &config.inject.mode,
+            config.llm_refine.enabled,
+            config.llm_refine.translate_output,
+        )
+        .then(|| Arc::new(Mutex::new(inject::FocusTypewriter::new()))),
+    );
+
     // Transcribe with the configured cloud ASR provider (dialect-dispatched).
     let raw_text = if wav.len() > 44 {
         let (api_key, base, model, dialect) = cloud_asr_credentials(&config);
@@ -1168,9 +1206,12 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
             _ => {
                 // Stream the response so the HUD can show the transcript as it
                 // grows (perceived latency); any stream failure falls back to one
-                // non-stream retry below.
+                // non-stream retry below. 流式打字机同步吃增量：稳定前缀不动，
+                // 修订退格改；会话被取消则整段退掉并忽略后续增量。
                 let on_partial = {
                     let app = app.clone();
+                    let typewriter = typing_guard.handle();
+                    let session_id = session_id.clone();
                     move |partial: &str| {
                         crate::events::overlay_update(
                             &app,
@@ -1180,6 +1221,19 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
                                 "transcript": partial,
                             }),
                         );
+                        if let Some(tw) = &typewriter {
+                            let mut tw = tw.lock().unwrap_or_else(PoisonError::into_inner);
+                            if tw.stopped() {
+                                return;
+                            }
+                            if !session_still_owned(&app, &session_id) {
+                                tw.abort();
+                                return;
+                            }
+                            if let Err(e) = tw.update(partial) {
+                                log::warn!("stream typing failed: {e}");
+                            }
+                        }
                     }
                 };
                 match asr::transcribe_cloud_stream(&call, &wav, on_partial).await {
@@ -1305,9 +1359,28 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
 
     // Commit point: everything after this records history and injects text.
     // A cancel (or a newer session) that landed while ASR / LLM was in flight
-    // discards the result silently — never inject text the user cancelled.
+    // discards the result silently — never inject text the user cancelled
+    // （流式路径由 `typing_guard` Drop 整段退掉已打内容）。
     if !session_still_owned(app, &session_id) {
         return Err(ERR_NOT_RECORDING.into());
+    }
+
+    // 流式打字机收尾（护栏解除后显式处理）：已有内容打进焦点 → 终稿差分
+    // 收尾（口水词清理等修订退格改）；终稿被清空则整段退掉不留垃圾；
+    // 无内容（流未走到增量）/ 中途失败（已回退）→ 沿用整体注入。
+    let typewriter = typing_guard.disarm();
+    let mut typewriter_committed = false;
+    if let Some(tw) = &typewriter {
+        let mut tw = tw.lock().unwrap_or_else(PoisonError::into_inner);
+        if tw.has_typed() && !tw.stopped() {
+            typewriter_committed = true;
+            if final_text.trim().is_empty() {
+                tw.abort();
+            } else if let Err(e) = tw.finish(&final_text) {
+                log::warn!("typewriter finish failed ({e}); falling back to whole-text inject");
+                typewriter_committed = false;
+            }
+        }
     }
 
     if !final_text.trim().is_empty() {
@@ -1321,15 +1394,18 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
         let _ = HistoryManager::add(final_text.clone(), duration_ms);
         // 注入按 `inject.mode` 分派（设计 2.2）；只写剪贴板或失败时发
         // `inject-fallback` 让 HUD 软提示，失败时文本已尽力留在剪贴板。
-        let inject_mode = state.config.load().inject.mode;
-        match inject::inject_text_with_mode(&final_text, &inject_mode) {
-            Ok(inject::InjectOutcome::Injected) => {}
-            Ok(inject::InjectOutcome::Copied) => {
-                crate::events::inject_fallback(&app, &serde_json::json!({ "reason": "copied" }));
-            }
-            Err(e) => {
-                log::warn!("text injection failed: {e}");
-                crate::events::inject_fallback(app, &serde_json::json!({ "reason": "failed" }));
+        // 流式打字机已把内容打进焦点时只做终稿差分收尾，不再整体注入。
+        if !typewriter_committed {
+            let inject_mode = state.config.load().inject.mode;
+            match inject::inject_text_with_mode(&final_text, &inject_mode) {
+                Ok(inject::InjectOutcome::Injected) => {}
+                Ok(inject::InjectOutcome::Copied) => {
+                    crate::events::inject_fallback(&app, &serde_json::json!({ "reason": "copied" }));
+                }
+                Err(e) => {
+                    log::warn!("text injection failed: {e}");
+                    crate::events::inject_fallback(app, &serde_json::json!({ "reason": "failed" }));
+                }
             }
         }
     }

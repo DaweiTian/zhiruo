@@ -5,9 +5,11 @@
 //!
 //! * **存文本与图片**（文件不做）：文本单条上限 [`MAX_ENTRY_BYTES`]（10 KB）；
 //!   图片以 PNG 落 `clipboard-images/`（条目只存文件名 + 宽高），缩略图同目录
-//!   `<id>.thumb.png` 供面板预览。图片**优先于**文本采集——截图 / 复制图片时
-//!   剪贴板文本位往往只是占位（如「图片」二字），以图为准才不会把图丢成一行字。
-//!   像素 / 尺寸闸见 [`MAX_IMAGE_PIXELS`] / [`MIN_IMAGE_SIDE`]。
+//!   `<id>.thumb.png` 供面板预览。图文并存时按 [`text_wins_over_image`] 裁决：
+//!   截图 / 复制图片的文本位往往只是占位（如「图片」二字），以图为准才不会把
+//!   图丢成一行字；表格 / 文档型复制（Excel、WPS 复制单元格会附带单元格渲染
+//!   位图）则按文本走，见 [`document_like_copy`]。像素 / 尺寸闸见
+//!   [`MAX_IMAGE_PIXELS`] / [`MIN_IMAGE_SIDE`]。
 //! * **自写抑制**：我们自己的粘贴 / 写剪贴板（`translate.rs::write_clipboard_text`、
 //!   `inject.rs` 的写入）先走 [`mark_self_write`] / [`mark_self_write_image`]，
 //!   对应通知 / 轮询观察到同一内容即跳过——避免自产自销。抑制靠内容指纹比对
@@ -472,6 +474,66 @@ pub(crate) fn remove_entry(key: &str) -> Result<(), String> {
     save_unlocked(&store)
 }
 
+/// 表格交换格式的注册格式名标记（小写子串）：Excel / WPS 表格复制单元格时
+/// 除正文与渲染位图外必带其一（Csv / Biff8 / Biff12 / XML Spreadsheet / DIF）。
+const TABLE_FORMAT_MARKERS: &[&str] = &["csv", "biff", "spreadsheet", "datainterchange"];
+
+/// 注册格式名是否表格交换格式（大小写不敏感子串）。
+fn is_table_format_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    TABLE_FORMAT_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+/// CF_HTML 片段里是否有 `<table>`（Excel / WPS / 在线表格复制单元格的 HTML
+/// 位都是表格；复制图片偶发附带的 HTML 只有 `<img>`）。
+fn html_contains_table(html: &[u8]) -> bool {
+    html.windows(6).any(|w| w.eq_ignore_ascii_case(b"<table"))
+}
+
+/// 图文并存时的采集裁决：表格 / 文档型复制（正文非空 + [`document_like_copy`]
+/// 信号）按文本收——单元格渲染位图不是用户想要的内容；其余（截图 / 复制
+/// 图片，文本位多是「图片」这类占位）按图片收才不丢图。正文为空（复制空
+/// 单元格等）也不硬按文本收，退回收图不留空。
+fn text_wins_over_image(text: &str, document_like: bool) -> bool {
+    !text.trim().is_empty() && document_like
+}
+
+/// 表格 / 文档型复制判定：剪贴板在图片之外还挂着表格交换格式（见
+/// [`TABLE_FORMAT_MARKERS`]），或 HTML Format 里是 `<table>` 表格。
+/// 只认这些强信号——复制图片时部分应用也会附带 HTML（`<img>`）/ RTF，
+/// 泛认「有富格式」会把图丢成一行字。
+#[cfg(windows)]
+fn document_like_copy() -> bool {
+    // 打不开（被占用等）无从判定：退回图片优先（截图是更常见的一侧）。
+    let Ok(_open) = clipboard_win::Clipboard::new_attempts(5) else {
+        return false;
+    };
+    let mut name_buf = [0u8; 256];
+    for id in clipboard_win::EnumFormats::new() {
+        if let Some(name) = clipboard_win::raw::format_name(id, (&mut name_buf[..]).into()) {
+            if is_table_format_name(name) {
+                return true;
+            }
+        }
+    }
+    let Some(html_id) = clipboard_win::register_format("HTML Format") else {
+        return false;
+    };
+    // 只看头部 64 KB：`<table>` 在 CF_HTML 片段开头，超大表格不整份读进来。
+    let mut head = vec![0u8; 64 * 1024];
+    match clipboard_win::raw::get(u32::from(html_id), &mut head) {
+        Ok(len) => html_contains_table(&head[..len]),
+        Err(_) => false,
+    }
+}
+
+/// Windows 之外无注册格式名通道；Linux 表格复制一般不附渲染位图（不走裁决），
+/// macOS 暂沿用图片优先。留桩让调用方少一个 `cfg` 分支。
+#[cfg(not(windows))]
+fn document_like_copy() -> bool {
+    false
+}
+
 /// 读一次剪贴板：有图片按图片采（截图 / 复制图片），否则按文本采。
 /// 图片读失败只记 debug 并落到文本（文本通道的成败决定要不要补采）。
 /// 读失败（剪贴板正被别人占用）补采一次：瞬时占用期间的用户复制不能
@@ -488,6 +550,18 @@ fn poll_once() {
 fn try_poll() -> bool {
     match read_clipboard_image() {
         Ok(Some(img)) => {
+            // 表格 / 文档型复制（Excel、WPS 复制单元格）会附带单元格渲染位图：
+            // 有正文 + 表格信号时按文本收（与图片功能上线前一致）。正文读失败
+            // （剪贴板瞬时被占用）或为空（截图）无从判定，退回按图片收。
+            let text = crate::translate::read_clipboard_text()
+                .ok()
+                .filter(|text| !text.trim().is_empty());
+            if let Some(text) = text {
+                if text_wins_over_image(&text, document_like_copy()) {
+                    observe_text(&text);
+                    return true;
+                }
+            }
             observe_image(&img);
             return true;
         }
@@ -833,5 +907,41 @@ mod tests {
         // 不放大小图。
         let small = image::RgbaImage::from_pixel(32, 16, image::Rgba([0, 0, 0, 255]));
         assert_eq!(thumbnail(&small, THUMB_MAX_SIDE), small);
+    }
+
+    /// 图文并存时的裁决：Excel / WPS 表格复制单元格（正文 + 表格信号）按
+    /// 文本收；截图 / 复制图片的占位文本不算表格复制，按图片收才不丢图。
+    #[test]
+    fn document_copies_stay_text_and_images_stay_image() {
+        assert!(text_wins_over_image("张伟\t李四\n王芳", true));
+        assert!(!text_wins_over_image("图片", false));
+        assert!(!text_wins_over_image("", false));
+        // 表格信号但正文为空（复制空单元格等）：不硬按文本收，退回收图不留空。
+        assert!(!text_wins_over_image("   ", true));
+        // 无表格信号的正文 + 图（复制图片附带的说明文字）仍按图片收。
+        assert!(!text_wins_over_image("附图说明", false));
+    }
+
+    #[test]
+    fn table_format_names_are_recognized() {
+        assert!(is_table_format_name("Csv"));
+        assert!(is_table_format_name("Biff8"));
+        assert!(is_table_format_name("Biff12"));
+        assert!(is_table_format_name("XML Spreadsheet"));
+        assert!(is_table_format_name("DataInterchangeFormat"));
+        // 复制图片偶发附带的 HTML / RTF / PNG 不是表格信号。
+        assert!(!is_table_format_name("HTML Format"));
+        assert!(!is_table_format_name("Rich Text Format"));
+        assert!(!is_table_format_name("PNG"));
+        assert!(!is_table_format_name("FileNameW"));
+    }
+
+    #[test]
+    fn html_table_detection_ignores_plain_or_img_fragments() {
+        assert!(html_contains_table(b"<table border=0>"));
+        assert!(html_contains_table(b"<TABLE cellpadding=0>"));
+        assert!(!html_contains_table(b"<img src=\"file:///C:/a.png\">"));
+        assert!(!html_contains_table("<p>图片</p>".as_bytes()));
+        assert!(!html_contains_table(b""));
     }
 }

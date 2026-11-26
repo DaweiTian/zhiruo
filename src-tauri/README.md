@@ -463,8 +463,11 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
 - `src/clipboard.rs` - 最近剪贴板环形缓冲（快速插入面板的自建剪贴板历史，
   `voice-key-clipboard.json`）：文本 + 图片都存（文件不做）——文本单条 10 KB
   上限；图片以 PNG 落 `clipboard-images/`（正片 + `<id>.thumb.png` 缩略图，
-  条目只存文件名 + 宽高），**图片优先于文本**采集（截图 / 复制图片时文本位
-  常是「图片」这类占位，以图为准才不丢图），像素 ≥8×8、≤32MP 闸；Windows
+  条目只存文件名 + 宽高），图文并存时按 `text_wins_over_image` 裁决：截图 /
+  复制图片按图片收（文本位常是「图片」这类占位，以图为准才不丢图），表格 /
+  文档型复制按文本收（Excel、WPS 复制单元格会附带单元格渲染位图，信号 =
+  注册格式名含 CSV/Biff/Spreadsheet 等表格交换格式，或 HTML Format 里是
+  `<table>`），像素 ≥8×8、≤32MP 闸；Windows
   的 `arboard` 图片通道本身先试 CF_PNG 再退 CF_DIBV5（截图工具只放 PNG 的
   场景由前一段救）；两者皆无再补一档 CF_DIB（老 GDI / 部分聊天工具只放这档）。重复内容去重置顶、上限默认 30 条（`picker.clipboardLimit`
   可配 5–100）。采集 Windows 走 `AddClipboardFormatListener`

@@ -2,6 +2,41 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [0.19.2](https://github.com/DaweiTian/zhiruo/compare/v0.18.0...v0.19.2) (2026-11-26)
+
+流式打字机、表格复制图文双载荷，以及 Excel / WPS 复制单元格不再误存为图片的修正。
+
+### Features
+
+- **inject:** 流式打字机（设计 2.3）——纯转写下 ASR 增量边生成边打进焦点窗口，
+  稳定前缀不动、中间词修订快速退格改写，像打字机一样出字；取消 / 出错把已打
+  内容整段退掉（绝不注入用户已取消的文本）。设置页「文本注入」新增开关
+  （缺省开，`inject.streamTyping`）；仅剪贴板模式或开着润色 / 翻译时自动退回
+  整段注入
+- **clipboard:** 表格复制图文双载荷——Excel / WPS 复制单元格的正文与单元格
+  渲染图**同条**入库（`kind: "both"`，键 = 图片名），速插面板里缩略图 = 以
+  图片插入（Shift+Enter 同效）、正文 = 以文本插入（回车 = 文本），「固定」
+  移的是正文
+
+### Bug Fixes
+
+- **clipboard:** 表格复制单元格不再误存为图片——图文并存时按表格信号裁决
+  （注册格式名含 CSV / Biff / Spreadsheet 等，或 HTML Format 里是 `<table>`），
+  正文与渲染图都留住；截图 / 复制图片仍按图片收，「图片」这类占位文本不再
+  顶掉图
+
+### Notes
+
+- 旧配置 / 旧历史零迁移：`inject.streamTyping` 缺省开（非法手改值退缺省、
+  不拖垮整段注入配置），旧剪贴板 JSON 按原文形状读
+- 打字机的退格契约与目标应用对齐：按**图素簇**计（ZWJ emoji / 组合附标一簇
+  一格）、换行归一后记账与击键严格一致，部分失败按实际按键进度整段回退
+  （宁少退留垃圾、不误吃用户原文）；注入全通道串行，打字机与面板粘贴不再
+  交织
+- 打字机发生在松开 PTT 之后的转写阶段（当前 ASR 整段上传、响应侧流式）；
+  说话同时上屏需要实时 ASR 协议，留待 v2（同一套差分引擎可复用）
+- 已知限制不变：选区翻译的剪贴板快照仍只保文本（既有取舍）
+
 ## [0.18.0](https://github.com/DaweiTian/zhiruo/compare/v0.17.1...v0.18.0) (2026-11-25)
 
 剪贴板历史支持图片：复制图片与截图入库、面板缩略图预览、点选粘贴回目标应用。

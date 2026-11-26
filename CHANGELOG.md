@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [0.19.3](https://github.com/DaweiTian/zhiruo/compare/v0.19.2...v0.19.3) (2026-11-26)
+
+修复流式打字机收尾偶发丢最后一个字。
+
+### Bug Fixes
+
+- **inject:** 流式收尾不再误删最后一个字——ASR 转写末尾常带 `\n`，回车打进
+  单行输入框不会落成可退格的字符，终稿 trim 的差分把这笔记账退到了真字上
+  （「我看一下」收尾删掉「下」）。增量现在先做首尾空白归一，尾部空白从不
+  上屏、记账与击键严格对齐
+- **asr:** 流末尾无换行的最后一条增量也回调 HUD / 打字机（原先绕过回调、
+  只在终稿补打）
+
 ## [0.19.2](https://github.com/DaweiTian/zhiruo/compare/v0.18.0...v0.19.2) (2026-11-26)
 
 流式打字机、表格复制图文双载荷，以及 Excel / WPS 复制单元格不再误存为图片的修正。

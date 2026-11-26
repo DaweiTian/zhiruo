@@ -74,8 +74,14 @@ fn paste_text(text: &str) -> Result<(), String> {
     paste_via_clipboard(text)
 }
 
+/// 键间节奏：SendInput 连发会被目标应用 / 输入法吞键（0.19.3 实测记事本 +
+/// 中文输入法下，整串突发打法丢字率 ~75%，逐字 10ms 节奏 0 丢字）——流式
+/// 打字机「丢最后一个字」的根因。退格 / 回车同节奏。
+const KEY_PACE: Duration = Duration::from_millis(10);
+
 /// 逐字键入（enigo unicode 输入，不碰剪贴板）：游戏 / 远程桌面 / 屏蔽粘贴
 /// 的输入框。对中文不友好（部分场景依赖 IME 状态），帮助文案已写明。
+/// 每字一个 [`KEY_PACE`] 间隔（防吞键），长文本慎用——长文本优先粘贴。
 fn inject_text_typed(text: &str) -> Result<(), String> {
     let mut enigo =
         Enigo::new(&Settings::default()).map_err(|e| format!("keyboard backend failed: {e}"))?;
@@ -84,8 +90,9 @@ fn inject_text_typed(text: &str) -> Result<(), String> {
 
 /// `enigo.text()` 只发 unicode 字符、`\n` 不会被目标应用当成回车——按行切
 /// 开、行间真发 Return，多行转写才不丢换行（[`inject_text_typed`] 与
-/// 流式打字机共用）。`progress.added` 按图素簇记账：换行 = 1（一颗 Return），
-/// 失败的 `text()` 调用按 **0** 计——宁可回退时少退留垃圾，不可多退吃用户原文。
+/// 流式打字机共用）。**逐字发送 + [`KEY_PACE`] 节奏**（整串突发会被吞键）。
+/// `progress.added` 按图素簇记账：换行 = 1（一颗 Return），失败的 `text()`
+/// 调用按 **0** 计——宁可回退时少退留垃圾，不可多退吃用户原文。
 fn type_text(kb: &mut Enigo, text: &str, progress: &mut EditProgress) -> Result<(), String> {
     let mut first = true;
     for line in text.split('\n') {
@@ -93,11 +100,15 @@ fn type_text(kb: &mut Enigo, text: &str, progress: &mut EditProgress) -> Result<
             kb.key(Key::Return, Direction::Click)
                 .map_err(|e| e.to_string())?;
             progress.added += 1;
+            thread::sleep(KEY_PACE);
         }
         first = false;
         let line = line.strip_suffix('\r').unwrap_or(line);
+        for ch in line.chars() {
+            kb.text(&ch.to_string()).map_err(|e| e.to_string())?;
+            thread::sleep(KEY_PACE);
+        }
         if !line.is_empty() {
-            kb.text(line).map_err(|e| e.to_string())?;
             progress.added += grapheme_count(line);
         }
     }
@@ -295,6 +306,7 @@ fn press_backspaces(kb: &mut Enigo, n: usize, progress: &mut EditProgress) -> Re
         kb.key(Key::Backspace, Direction::Click)
             .map_err(|e| e.to_string())?;
         progress.backspaces += 1;
+        thread::sleep(KEY_PACE);
     }
     Ok(())
 }

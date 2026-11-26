@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [0.19.4](https://github.com/DaweiTian/zhiruo/compare/v0.19.3...v0.19.4) (2026-11-26)
+
+修复上屏丢字（丢最后一个字）——根因是击键被吞，不是文本出错。
+
+### Bug Fixes
+
+- **inject:** 击键加 10ms 节奏（逐字发送）——整串突发的 SendInput 会被目标
+  应用 / 输入法吞键，实测（记事本 + 中文输入法）突发打法丢字率约七成、
+  逐字 10ms 节奏零丢字。丢的字常落在增量尾部，表现为「上屏丢最后一个字」；
+  退格 / 回车同节奏，`type` 兜底键入一并受益
+
+### Notes
+
+- 排查佐证：听写历史里的终稿文本全部完整（含「我看一下。」），字只丢在
+  上屏的击键环节——文本链路（转写 / 清理 / 差分）此前 0.19.3 的修复有效
+
 ## [0.19.3](https://github.com/DaweiTian/zhiruo/compare/v0.19.2...v0.19.3) (2026-11-26)
 
 修复流式打字机收尾偶发丢最后一个字。

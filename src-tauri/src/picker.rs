@@ -248,12 +248,26 @@ fn picker_payload(focus: PickerFocus, gen: u64) -> Value {
     let clipboard: Vec<Value> = crate::clipboard::get_entries()
         .into_iter()
         .map(|entry| {
+            let name = entry.image.clone().unwrap_or_default();
             if entry.is_image() {
-                let name = entry.image.clone().unwrap_or_default();
                 let mut item = json!({
                     "text": entry.text,
                     "timestamp": entry.timestamp,
                     "kind": "image",
+                    "image": name,
+                    "width": entry.width,
+                    "height": entry.height,
+                });
+                if let Some(thumb) = crate::clipboard::image_thumb_data_url(&name) {
+                    item["thumb"] = json!(thumb);
+                }
+                item
+            } else if entry.has_image() {
+                // 图文双载荷（Excel / WPS 复制单元格）：正文插文本、缩略图插图片。
+                let mut item = json!({
+                    "text": entry.text,
+                    "timestamp": entry.timestamp,
+                    "kind": "both",
                     "image": name,
                     "width": entry.width,
                     "height": entry.height,

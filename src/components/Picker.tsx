@@ -53,12 +53,16 @@ interface FlatItem {
   key: string
   kind: 'snippet' | 'clipboard'
   text: string
-  /** 条目寻址键：文本条目 = 正文，图片条目 = 文件名。删除 / 图片插入用。 */
+  /** 条目寻址键：文本 / 双载荷条目 = 正文，图片条目 = 文件名。删除 / 固定用。 */
   entryKey: string
+  /** 有图条目（图片 / 双载荷）的文件名，「以图片插入」用。 */
+  imageKey?: string
   /** 图片条目：缩略图 data URL（缺文件时无，显示占位）。 */
   thumb?: string
   /** 图片条目标记（插入走 `pickerInsertImage`，隐藏「固定」）。 */
   isImage?: boolean
+  /** 图文双载荷（Excel / WPS 复制单元格）：缩略图插图片、正文插文本。 */
+  isBoth?: boolean
   /** 剪贴板条目的相对时间标签（常用词为 undefined）。 */
   timeLabel?: string
 }
@@ -193,7 +197,10 @@ export function Picker() {
   const clipboardItems = useMemo<FlatItem[]>(
     () =>
       clipboard.map((entry, index) => {
-        const isImage = entry.kind === 'image' || Boolean(entry.image)
+        // `both`（图文双载荷）与旧宿主「kind 缺省但带 image」的宽容判定：
+        // 有正文走双载荷语义（正文插文本），纯图片才整行走图片插入。
+        const isBoth = entry.kind === 'both' || (entry.kind !== 'image' && Boolean(entry.image))
+        const isImage = !isBoth && (entry.kind === 'image' || Boolean(entry.image))
         return {
           // 序号兜底唯一性：时间戳 + 前缀可能撞车（同毫秒、同前 24 字符）。
           key: `clipboard:${index}:${entry.timestamp}`,
@@ -201,8 +208,10 @@ export function Picker() {
           // 图片条目正文为空串：显示标签替身（缩略图才是主体）。
           text: isImage ? t('picker.imageEntry') : entry.text,
           entryKey: isImage ? (entry.image ?? '') : entry.text,
+          imageKey: entry.image,
           thumb: entry.thumb,
           isImage,
+          isBoth,
           timeLabel: timeLabel(t, entry.timestamp, now),
         }
       }),
@@ -252,6 +261,18 @@ export function Picker() {
         .catch(() => {
           toast.error(t('picker.insertFailed'))
         })
+    },
+    [t],
+  )
+
+  // 双载荷条目的「以图片插入」（点缩略图）：写回剪贴板 + 粘贴键，失败面板
+  // 保持打开可重试。
+  const insertImage = useCallback(
+    (item: FlatItem) => {
+      if (!item.imageKey) return
+      void window.electronAPI.pickerInsertImage(item.imageKey).catch(() => {
+        toast.error(t('picker.insertFailed'))
+      })
     },
     [t],
   )
@@ -451,6 +472,7 @@ export function Picker() {
                   onPin={activeTab === 'clipboard' ? pin : undefined}
                   onSelect={setTouchedIndex}
                   onInsert={insert}
+                  onInsertImage={insertImage}
                   onDelete={remove}
                 />
               ))}
@@ -522,6 +544,7 @@ function ItemRow({
   onPin,
   onSelect,
   onInsert,
+  onInsertImage,
   onDelete,
 }: {
   item: FlatItem
@@ -532,6 +555,7 @@ function ItemRow({
   onPin?: (item: FlatItem) => void
   onSelect: (index: number) => void
   onInsert: (item: FlatItem) => void
+  onInsertImage?: (item: FlatItem) => void
   onDelete: (item: FlatItem) => void
 }) {
   const { t } = useTranslation()
@@ -548,6 +572,27 @@ function ItemRow({
       )}
       onMouseEnter={() => onSelect(index)}
     >
+      {/* 双载荷条目：缩略图是独立按钮（以图片插入），主体 = 插文本——嵌套
+          button 非法，故缩略图放主体外（纯图片条目整行即插图片，缩略图仍在
+          主体内）。 */}
+      {item.isBoth && onInsertImage && (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={t('picker.insertImage')}
+          title={t('picker.insertImage')}
+          className="ml-1 flex h-9 w-12 shrink-0 items-center justify-center overflow-hidden rounded bg-muted ring-1 ring-border/60"
+          onClick={() => onInsertImage(item)}
+        >
+          {item.thumb ? (
+            <img src={item.thumb} alt="" className="h-full w-full object-cover" draggable={false} />
+          ) : (
+            <span className="text-[9px] leading-none text-muted-foreground">
+              {t('picker.imageEntry')}
+            </span>
+          )}
+        </button>
+      )}
       {/* 主体点击 = 插入；尾部动作按钮独立，不冒泡到插入。 */}
       <button
         type="button"

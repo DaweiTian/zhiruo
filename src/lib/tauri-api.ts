@@ -83,13 +83,13 @@ export interface HubUpdatePayload {
 
 /** 最近剪贴板条目（自建环形缓冲，最新在前）。 */
 export interface PickerClipboardEntry {
-  /** 文本条目正文；图片条目为空串（内容在 `image` 指向的文件里）。 */
+  /** 文本条目正文；图片条目为空串（内容在 `image` 指向的文件里）；双载荷条目存正文。 */
   text: string
   /** Unix 毫秒。 */
   timestamp: number
-  /** 条目类型：文本 / 图片（旧宿主缺省按 `text`）。 */
-  kind?: 'text' | 'image'
-  /** 图片条目键（`<指纹>.png`），删除 / 插入寻址用。 */
+  /** 条目类型：文本 / 图片 / 图文双载荷（Excel、WPS 复制单元格；旧宿主缺省按 `text`）。 */
+  kind?: 'text' | 'image' | 'both'
+  /** 图片条目键（`<指纹>.png`），删除 / 插入寻址用（双载荷条目删除按正文寻址）。 */
   image?: string
   /** 图片像素宽高。 */
   width?: number

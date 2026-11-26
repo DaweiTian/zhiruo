@@ -5,11 +5,12 @@
 //!
 //! * **存文本与图片**（文件不做）：文本单条上限 [`MAX_ENTRY_BYTES`]（10 KB）；
 //!   图片以 PNG 落 `clipboard-images/`（条目只存文件名 + 宽高），缩略图同目录
-//!   `<id>.thumb.png` 供面板预览。图文并存时按 [`text_wins_over_image`] 裁决：
+//!   `<id>.thumb.png` 供面板预览。图文并存时按 [`dual_capture`] 裁决：
 //!   截图 / 复制图片的文本位往往只是占位（如「图片」二字），以图为准才不会把
 //!   图丢成一行字；表格 / 文档型复制（Excel、WPS 复制单元格会附带单元格渲染
-//!   位图）则按文本走，见 [`document_like_copy`]。像素 / 尺寸闸见
-//!   [`MAX_IMAGE_PIXELS`] / [`MIN_IMAGE_SIDE`]。
+//!   位图）走 [`observe_text_with_image`]，正文 + 渲染图同条入库（`kind: "both"`，
+//!   面板缩略图插图片、正文插文本），见 [`document_like_copy`]。像素 / 尺寸闸
+//!   见 [`MAX_IMAGE_PIXELS`] / [`MIN_IMAGE_SIDE`]。
 //! * **自写抑制**：我们自己的粘贴 / 写剪贴板（`translate.rs::write_clipboard_text`、
 //!   `inject.rs` 的写入）先走 [`mark_self_write`] / [`mark_self_write_image`]，
 //!   对应通知 / 轮询观察到同一内容即跳过——避免自产自销。抑制靠内容指纹比对
@@ -92,7 +93,8 @@ static IMAGE_ECHO_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 /// 采集线程启动闸（`init` 幂等）。
 static COLLECTOR_STARTED: AtomicBool = AtomicBool::new(false);
 
-/// 条目类型取值：`text`（旧数据缺省）/ `image`。
+/// 条目类型取值：`text`（旧数据缺省）/ `image` / `both`（图文双载荷——
+/// Excel、WPS 复制单元格等文档型复制，正文 + 渲染图一起留）。
 fn default_kind() -> String {
     "text".to_string()
 }
@@ -100,10 +102,11 @@ fn default_kind() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardEntry {
-    /// 文本条目正文；图片条目恒为空串（内容在 `image` 指向的文件里）。
+    /// 文本条目正文；图片条目恒为空串（内容在 `image` 指向的文件里）；
+    /// 双载荷条目存正文（面板里正文插文本、缩略图插图片）。
     #[serde(default)]
     pub text: String,
-    /// [`default_kind`]：`text` | `image`。旧 JSON 没有本字段，按 `text` 读。
+    /// [`default_kind`]：`text` | `image` | `both`。旧 JSON 没有本字段，按 `text` 读。
     #[serde(default = "default_kind")]
     pub kind: String,
     /// 图片条目：`clipboard-images/` 下的文件名（`<指纹 hex>.png`）。
@@ -119,13 +122,21 @@ pub struct ClipboardEntry {
 }
 
 impl ClipboardEntry {
+    /// 纯图片条目（`kind: "image"`）。双载荷条目（`both`）不算——它另有正文。
     pub(crate) fn is_image(&self) -> bool {
         self.kind == "image"
     }
 
+    /// 带图片载荷（纯图片 / 双载荷）。
+    pub(crate) fn has_image(&self) -> bool {
+        self.image.is_some()
+    }
+
     /// 唯一键：文本 = 正文，图片 = 文件名。去重置顶 / 删除寻址共用。
-    /// 极端碰撞（文本正文恰好等于某图片文件名）会让一次删除多删一条，
-    /// 文本内容与 `<32 hex>.png` 同形的概率可忽略，接受。
+    /// 双载荷条目按正文寻址（图片文件名经 `image` 字段单独走
+    /// [`load_entry_image`]，不依赖条目键）。极端碰撞（文本正文恰好等于
+    /// 某图片文件名）会让一次删除多删一条，文本内容与 `<32 hex>.png`
+    /// 同形的概率可忽略，接受。
     pub(crate) fn key(&self) -> &str {
         if self.is_image() {
             self.image.as_deref().unwrap_or("")
@@ -385,11 +396,18 @@ pub(crate) fn observe_text(text: &str) {
     if suppress_as_seen(text_fingerprint(text), false) {
         return;
     }
+    insert_text_entry(text);
+}
+
+/// 入库段（不含基线判定）：去重置顶 + 落盘。[`observe_text`] 与
+/// [`observe_text_with_image`] 的图片存储失败退化路径共用——后者已消耗
+/// 过基线，不能重走 [`suppress_as_seen`]（会被自己刚写的基线吞掉）。
+fn insert_text_entry(text: &str) {
     let limit = LIMIT.load(Ordering::SeqCst).clamp(5, 100) as usize;
     let _guard = CLIPBOARD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let mut store = load_unlocked();
-    // 只跟文本条目去重（图片条目 key 是文件名，不能按正文比）。
-    store.items.retain(|item| item.is_image() || item.text != text);
+    // 只跟无图条目去重（带图条目另有图片载荷，同正文不算同内容）。
+    store.items.retain(|item| item.has_image() || item.text != text);
     store.items.insert(
         0,
         ClipboardEntry {
@@ -398,6 +416,55 @@ pub(crate) fn observe_text(text: &str) {
             image: None,
             width: None,
             height: None,
+            timestamp: now_ms(),
+        },
+    );
+    store.items.truncate(limit);
+    if let Err(e) = save_unlocked(&store) {
+        log::warn!("clipboard: save failed: {e}");
+    }
+}
+
+/// 图文双载荷采集（Excel、WPS 复制单元格等文档型复制）：正文 + 单元格
+/// 渲染图同条入库（`kind: "both"`，键 = 正文），面板里缩略图插图片、正文
+/// 插文本。正文闸同 [`observe_text`]，图片闸同 [`observe_image`]；图不过闸
+/// 退化纯文本，正文不过闸（超限等）退化纯图片——两边都不丢。
+pub(crate) fn observe_text_with_image(text: &str, img: &image::RgbaImage) {
+    if text.trim().is_empty() || text.len() > MAX_ENTRY_BYTES {
+        observe_image(img);
+        return;
+    }
+    let (w, h) = (img.width(), img.height());
+    if w < MIN_IMAGE_SIDE || h < MIN_IMAGE_SIDE || u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+        observe_text(text);
+        return;
+    }
+    let id = image_id(img.as_raw());
+    if suppress_as_seen(text_fingerprint(text), false) {
+        return;
+    }
+    if let Err(e) = store_image_files(&id, img) {
+        log::warn!("clipboard: image store failed: {e}");
+        // 基线已消耗（自写抑制已记账），不能再走 `observe_text`（会被吞掉）。
+        insert_text_entry(text);
+        return;
+    }
+    let limit = LIMIT.load(Ordering::SeqCst).clamp(5, 100) as usize;
+    let _guard = CLIPBOARD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut store = load_unlocked();
+    let name = format!("{id}.png");
+    // 去重置顶：同正文或同图片名（同一次复制的两个身份）任一命中都算重复。
+    store
+        .items
+        .retain(|item| item.text != text && item.image.as_deref() != Some(name.as_str()));
+    store.items.insert(
+        0,
+        ClipboardEntry {
+            text: text.to_string(),
+            kind: "both".into(),
+            image: Some(name),
+            width: Some(w),
+            height: Some(h),
             timestamp: now_ms(),
         },
     );
@@ -491,10 +558,11 @@ fn html_contains_table(html: &[u8]) -> bool {
 }
 
 /// 图文并存时的采集裁决：表格 / 文档型复制（正文非空 + [`document_like_copy`]
-/// 信号）按文本收——单元格渲染位图不是用户想要的内容；其余（截图 / 复制
-/// 图片，文本位多是「图片」这类占位）按图片收才不丢图。正文为空（复制空
-/// 单元格等）也不硬按文本收，退回收图不留空。
-fn text_wins_over_image(text: &str, document_like: bool) -> bool {
+/// 信号）走 [`observe_text_with_image`]——单元格渲染图不是用户想要的唯一内容，
+/// 正文才是，但图也留（面板二选一插入）。其余（截图 / 复制图片，文本位多是
+/// 「图片」这类占位）按图片收才不丢图。正文为空（复制空单元格等）也不硬按
+/// 文本收，退回收图不留空。
+fn dual_capture(text: &str, document_like: bool) -> bool {
     !text.trim().is_empty() && document_like
 }
 
@@ -551,14 +619,15 @@ fn try_poll() -> bool {
     match read_clipboard_image() {
         Ok(Some(img)) => {
             // 表格 / 文档型复制（Excel、WPS 复制单元格）会附带单元格渲染位图：
-            // 有正文 + 表格信号时按文本收（与图片功能上线前一致）。正文读失败
-            // （剪贴板瞬时被占用）或为空（截图）无从判定，退回按图片收。
+            // 有正文 + 表格信号时图文一起收（与图片功能上线前的文本口径兼容，
+            // 另把渲染图也留住，面板二选一插入）。正文读失败（剪贴板瞬时被
+            // 占用）或为空（截图）无从判定，退回按图片收。
             let text = crate::translate::read_clipboard_text()
                 .ok()
                 .filter(|text| !text.trim().is_empty());
             if let Some(text) = text {
-                if text_wins_over_image(&text, document_like_copy()) {
-                    observe_text(&text);
+                if dual_capture(&text, document_like_copy()) {
+                    observe_text_with_image(&text, &img);
                     return true;
                 }
             }
@@ -909,17 +978,47 @@ mod tests {
         assert_eq!(thumbnail(&small, THUMB_MAX_SIDE), small);
     }
 
-    /// 图文并存时的裁决：Excel / WPS 表格复制单元格（正文 + 表格信号）按
-    /// 文本收；截图 / 复制图片的占位文本不算表格复制，按图片收才不丢图。
+    /// 图文并存时的裁决：Excel / WPS 表格复制单元格（正文 + 表格信号）走
+    /// 双载荷采集；截图 / 复制图片的占位文本不算表格复制，按图片收才不丢图。
     #[test]
-    fn document_copies_stay_text_and_images_stay_image() {
-        assert!(text_wins_over_image("张伟\t李四\n王芳", true));
-        assert!(!text_wins_over_image("图片", false));
-        assert!(!text_wins_over_image("", false));
+    fn document_copies_capture_both_and_images_stay_image() {
+        assert!(dual_capture("张伟\t李四\n王芳", true));
+        assert!(!dual_capture("图片", false));
+        assert!(!dual_capture("", false));
         // 表格信号但正文为空（复制空单元格等）：不硬按文本收，退回收图不留空。
-        assert!(!text_wins_over_image("   ", true));
+        assert!(!dual_capture("   ", true));
         // 无表格信号的正文 + 图（复制图片附带的说明文字）仍按图片收。
-        assert!(!text_wins_over_image("附图说明", false));
+        assert!(!dual_capture("附图说明", false));
+    }
+
+    /// 双载荷条目按正文寻址（图片文件名走 `image` 字段），且不算纯图片
+    /// （面板据此给「固定」并让正文点击走文本插入）。
+    #[test]
+    fn dual_entries_key_by_text_and_keep_pin_affordance() {
+        let entry = ClipboardEntry {
+            text: "张伟\t李四".into(),
+            kind: "both".into(),
+            image: Some(format!("{}.png", "ab".repeat(16))),
+            width: Some(100),
+            height: Some(30),
+            timestamp: 0,
+        };
+        assert!(!entry.is_image());
+        assert!(entry.has_image());
+        assert_eq!(entry.key(), "张伟\t李四");
+    }
+
+    /// 旧 JSON 无 `kind` / `image` 读成文本条目；`both` 形状完整往返。
+    #[test]
+    fn both_kind_round_trips_through_json() {
+        let store: ClipboardStore = serde_json::from_str(
+            r#"{"items":[{"text":"单元格","kind":"both","image":"a.png","width":2,"height":1,"timestamp":1}]}"#,
+        )
+        .unwrap();
+        let entry = &store.items[0];
+        assert_eq!(entry.kind, "both");
+        assert!(entry.has_image());
+        assert_eq!(entry.key(), "单元格");
     }
 
     #[test]

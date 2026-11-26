@@ -463,11 +463,11 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
 - `src/clipboard.rs` - 最近剪贴板环形缓冲（快速插入面板的自建剪贴板历史，
   `voice-key-clipboard.json`）：文本 + 图片都存（文件不做）——文本单条 10 KB
   上限；图片以 PNG 落 `clipboard-images/`（正片 + `<id>.thumb.png` 缩略图，
-  条目只存文件名 + 宽高），图文并存时按 `text_wins_over_image` 裁决：截图 /
+  条目只存文件名 + 宽高），图文并存时按 `dual_capture` 裁决：截图 /
   复制图片按图片收（文本位常是「图片」这类占位，以图为准才不丢图），表格 /
-  文档型复制按文本收（Excel、WPS 复制单元格会附带单元格渲染位图，信号 =
-  注册格式名含 CSV/Biff/Spreadsheet 等表格交换格式，或 HTML Format 里是
-  `<table>`），像素 ≥8×8、≤32MP 闸；Windows
+  文档型复制图文**同条**收（`kind: "both"`，信号 = 注册格式名含
+  CSV/Biff/Spreadsheet 等表格交换格式，或 HTML Format 里是 `<table>`；正文 +
+  单元格渲染图都留，面板缩略图插图片、正文插文本），像素 ≥8×8、≤32MP 闸；Windows
   的 `arboard` 图片通道本身先试 CF_PNG 再退 CF_DIBV5（截图工具只放 PNG 的
   场景由前一段救）；两者皆无再补一档 CF_DIB（老 GDI / 部分聊天工具只放这档）。重复内容去重置顶、上限默认 30 条（`picker.clipboardLimit`
   可配 5–100）。采集 Windows 走 `AddClipboardFormatListener`
@@ -475,8 +475,8 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   轮询 + 内容比对；**自写抑制**（`mark_self_write` / `mark_self_write_image`，
   内容指纹基线 + 图片回声窗）让 `translate.rs` / `inject.rs` 的写剪贴板不进
   历史（自产自销）。隐私：「启用剪贴板采集」总开关 + 设置页一键清空（连图片
-  文件一起清）、面板单条删除（`remove_entry` 按条目键寻址：文本 = 正文、
-  图片 = 文件名）；不进日志、不上传。save 后清孤儿图片文件。
+  文件一起清）、面板单条删除（`remove_entry` 按条目键寻址：文本 / 双载荷 =
+  正文、图片 = 文件名）；不进日志、不上传。save 后清孤儿图片文件。
 - `src/picker.rs` - 快速插入面板编排（鼠标侧键 X1/X2 唤出，label `picker`）：
   开关语义 toggle、贴指针弹出（`OverlayFrame` 工作区夹取，约 320×380）、`picker-update`
   事件下发常用词 + 最近剪贴板（挂载拉 `get_picker_data` 兜底首开竞态）；落点
@@ -508,7 +508,8 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   落盘）；0.10.x 的 `hubButton` 遗留键加载时迁移成落点 `hub`，
   旧语义 hub 压过落点故行为等价）；`inject` 段含文本注入模式
   （`mode ∈ auto | paste | type | clipboard`，设计 2.2 兼容回退，段级与字段级
-  双层宽容加载）；手改易错字段走宽容加载 `de_lenient_*`，非法值退默认不整份冲掉）。**配置写入线程安全**：
+  双层宽容加载）与流式打字机开关（`streamTyping`，缺省开，设计 2.3，仅纯转写
+  生效）；手改易错字段走宽容加载 `de_lenient_*`，非法值退默认不整份冲掉）。**配置写入线程安全**：
   所有写入口（`merge`：`set_config` 及其快捷键回滚、`test_refine_connection`、
   `set_app_language`、overlay 显隐 flag / 拖拽位置持久化）的
   load → mutate → save 全程持进程级 `CONFIG_LOCK`（与 `stats.rs` 的 `STATS_LOCK`
@@ -528,13 +529,18 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   part）、`openai_transcribe`（multipart `{base}/audio/transcriptions`，非流式）。转写指令
   `chat_audio_instruction_with_hotwords` = 基础指令 + 热词写法提示（设计 3.2 通道 A，
   仅 `chat_openai_audio` 消费）。流式
-  `transcribe_cloud_stream`（SSE，HUD 边生成边显示）+ 非流式 `transcribe_cloud` 回退；audio
+  `transcribe_cloud_stream`（SSE，HUD 边生成边显示；同一增量流另喂
+  `inject.rs` 的流式打字机逐段打进焦点）+ 非流式 `transcribe_cloud` 回退；audio
   管线共用 WAV 编码 `encode_wav_mono_f32`。本地识别（SenseVoice / X-ASR）已在 0.5.11 移除。
 - `src/audio.rs` / `src/inject.rs` / `src/llm.rs` /
   `src/history.rs` / `src/platform.rs` / `src/state.rs` /
   `src/updater.rs` - 各子系统实现（详见各自文件头注释）。`audio.rs` 另含
   5 分钟会话上限常量 `SESSION_MAX_DURATION_SECONDS`（与渲染层常量同值）与
   超时判定纯函数 `session_time_limit_reached`（看门狗与单测共用）。
+  `inject.rs` 另含流式打字机（设计 2.3）：`FocusTypewriter` 差分注入
+  （`edit_plan` 稳定前缀不动、修订退格改）、启用口径 `stream_typing_allowed`
+  （纯转写 + 非仅剪贴板）、`commands.rs` 的 `TypewriterUndoGuard` 保证取消 /
+  出错整段退掉。
 - `capabilities/default.json` - renderer 权限；托盘/自启动等主进程逻辑不需要
   capability。
 - `icons-src/` - 图标源稿与生成脚本（`icon.svg` 主稿、`tauri icon` 输入位图、官网

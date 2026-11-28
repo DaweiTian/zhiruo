@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.19.8](https://github.com/DaweiTian/zhiruo/compare/v0.19.7...v0.19.8) (2026-11-28)
+
+面板 WebView 不再空闲销毁 + 保活，根治剪贴板弹窗闪现不起。
+
+### Bug Fixes
+
+- **picker:** 面板 WebView **停止空闲销毁**（原 30 分钟 `PANEL_DESTROY_DELAY`）
+  ——面板窗口小、页面简单，常驻渲染进程约 30–50MB/个，省这点内存换来的却是
+  销毁撞上 show 的冷启动竞态（闪现即消失、无法打开）。hub 面板同改 ([f513dd6](https://github.com/DaweiTian/zhiruo/commit/f513dd6))
+- **picker:** 新增 `start_panel_keepalive` 保活泵：隐藏的 picker/hub 每 2 分钟
+  被空 eval「碰」一下，挡住 WebView2 渲染进程的**系统**空闲回收（下次 show 页面
+  冷启动重载会吞首发 `picker-update`）；renderer 被回收后 eval 也会触发重载，
+  让页面在用户按侧键之前就 ready ([f513dd6](https://github.com/DaweiTian/zhiruo/commit/f513dd6))
+
 ### [0.19.7](https://github.com/DaweiTian/zhiruo/compare/v0.19.6...v0.19.7) (2026-11-28)
 
 修复闲置几分钟后剪贴板弹窗再次闪现不起，还焦合成的 Alt 键不再误触目标应用。

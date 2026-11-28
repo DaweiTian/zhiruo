@@ -27,6 +27,19 @@ export function useStatFormatters() {
     })
   }
 
+  /**
+   * 秒级时长：< 1 分钟显示秒，分钟及以上复用 `formatDuration`。
+   * 平均单次听写通常只有几十秒，`formatDuration` 的分钟粒度会把它抹成 0。
+   * 判定用毫秒（不取整）：59.5s 若先 round 成 60 会跳变显「1 分钟」。
+   */
+  const formatDurationPrecise = (milliseconds: number): string => {
+    if (milliseconds < 60_000) {
+      const totalSeconds = Math.round(milliseconds / 1000)
+      return t('time.seconds', { count: totalSeconds, formattedCount: formatNumber(totalSeconds) })
+    }
+    return formatDuration(milliseconds)
+  }
+
   const formatPeakDay = (dateKey: string | null): string => {
     if (!dateKey) return '-'
     const date = new Date(`${dateKey}T00:00:00`)
@@ -41,5 +54,13 @@ export function useStatFormatters() {
     return date.toLocaleDateString(locale, { weekday: 'short', timeZone: 'UTC' })
   }
 
-  return { t, locale, formatNumber, formatDuration, formatPeakDay, formatWeekday }
+  return {
+    t,
+    locale,
+    formatNumber,
+    formatDuration,
+    formatDurationPrecise,
+    formatPeakDay,
+    formatWeekday,
+  }
 }

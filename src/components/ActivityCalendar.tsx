@@ -7,7 +7,7 @@
  * （相对峰值五档），悬停 `title` 显示日期与字数（同热力图的原生 tooltip 纪律，
  * 不引入浮层组件）。
  */
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { DictationStats } from '@/lib/stats'
 import { useStatFormatters } from '@/lib/useStatFormatters'
 
@@ -56,9 +56,24 @@ function startOfWeek(d: Date): Date {
 }
 
 export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarProps) {
-  const { t, formatNumber, formatWeekday, locale } = useStatFormatters()
+  const { t, formatNumber, formatPeakDay, formatWeekday, locale } = useStatFormatters()
+  // 「今天」随日历日推进：挂载跨午夜后未来格边界会陈旧，回前台/聚焦时重算
+  // （事件驱动，零闲置定时器）。
+  const [dayTick, setDayTick] = useState(0)
+  useEffect(() => {
+    const bump = () => setDayTick((n) => n + 1)
+    window.addEventListener('focus', bump)
+    document.addEventListener('visibilitychange', bump)
+    return () => {
+      window.removeEventListener('focus', bump)
+      document.removeEventListener('visibilitychange', bump)
+    }
+  }, [])
 
   const { weeks, max } = useMemo(() => {
+    // dayTick 仅作「跨午夜回前台」的重算信号（不参与计算）：显式消费让
+    // exhaustive-deps 认可该依赖，日界推进后网格按新「今天」重排。
+    void dayTick
     const today = new Date()
     const todayKey = buildDateKey(today)
     const thisWeekStart = startOfWeek(today)
@@ -79,12 +94,15 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
         firstWeekStart.getDate() + w * 7,
       )
       const days: DayCell[] = []
+      let firstOfMonth: Date | null = null
       for (let d = 0; d < 7; d += 1) {
         const date = new Date(
           weekStart.getFullYear(),
           weekStart.getMonth(),
           weekStart.getDate() + d,
         )
+        // 月标签按**真实日期**判 1 号（未来格 key 为 null，但月份照样出标）。
+        if (date.getDate() === 1 && firstOfMonth === null) firstOfMonth = date
         const key = buildDateKey(date)
         const isFuture = key > todayKey
         const chars = isFuture ? 0 : (dailyCharacters[key] ?? 0)
@@ -93,21 +111,16 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
       }
       // 月标签：列内含 1 号时按该月出标（月初可能在周中），首列兜底出标。
       // 标签比格宽，靠溢出显示。
-      const firstOfMonth = days.find((day) => day.key !== null && day.key.endsWith('-01'))
       let monthLabel = ''
-      if (firstOfMonth?.key) {
-        const [y, m] = firstOfMonth.key.split('-').map(Number)
-        monthLabel = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString(locale, {
-          month: 'short',
-          timeZone: 'UTC',
-        })
+      if (firstOfMonth) {
+        monthLabel = firstOfMonth.toLocaleDateString(locale, { month: 'short' })
       } else if (w === 0) {
         monthLabel = weekStart.toLocaleDateString(locale, { month: 'short' })
       }
       columns.push({ id: buildDateKey(weekStart), monthLabel, days })
     }
     return { weeks: columns, max }
-  }, [dailyCharacters, locale])
+  }, [dailyCharacters, locale, dayTick])
 
   return (
     <section className="rounded-2xl border bg-card px-5 py-5">
@@ -134,7 +147,8 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
                 key={iso}
                 className="flex h-[11px] items-center justify-end text-[9px] leading-none text-muted-foreground"
               >
-                {iso % 2 === 0 ? formatWeekday(iso) : ''}
+                {/* 行标只出 周一 / 周三 / 周五（GitHub 贡献条同款稀疏标签） */}
+                {[0, 2, 4].includes(iso) ? formatWeekday(iso) : ''}
               </div>
             ))}
           </div>
@@ -160,7 +174,7 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
                     ) : (
                       <span
                         key={day.key}
-                        title={`${day.key} · ${formatNumber(day.chars)}`}
+                        title={`${formatPeakDay(day.key)} · ${formatNumber(day.chars)} ${t('home.charUnit')}`}
                         className={`h-[11px] w-[11px] rounded-[3px] ${heatClass(day.chars, max)}`}
                       />
                     ),

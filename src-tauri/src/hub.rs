@@ -237,7 +237,7 @@ pub async fn open_hub<R: Runtime>(
     // 打开 hub 时收起还开着的速插面板，不叠两层弹窗。
     crate::picker::close_picker(app);
 
-    let window = match crate::windowing::ensure_hub_window(app) {
+    let mut window = match crate::windowing::ensure_hub_window(app) {
         Some(window) => window,
         None => {
             log::warn!("hub: hub window unavailable");
@@ -247,15 +247,22 @@ pub async fn open_hub<R: Runtime>(
             return;
         }
     };
-    if let Some(anchor) = anchor_center(app, center) {
-        place_hub_window(app, &window, anchor);
-    }
-    crate::windowing::harden_overlay_window(&window);
-    if let Err(e) = window.show() {
-        log::warn!("hub: show failed: {e}");
-        drop(_open);
-        rollback_open(gen);
-        return;
+    if place_show_hub(app, &window, center).is_err() {
+        // 极小概率竞态：空闲销毁恰好撞上本次打开（show 落在销毁之后）。
+        // 重建后整套落位再试一次，仍失败才回滚放弃（picker 同款）。
+        log::warn!("hub: show failed; rebuilding once and retrying");
+        let Some(rebuilt) = crate::windowing::ensure_hub_window(app) else {
+            drop(_open);
+            rollback_open(gen);
+            return;
+        };
+        if place_show_hub(app, &rebuilt, center).is_err() {
+            drop(_open);
+            rollback_open(gen);
+            return;
+        }
+        // 重试成功必须换绑新句柄：旧的已销毁，竞态复查拿旧句柄会静默失败。
+        window = rebuilt;
     }
     // 打开序列到此结束：释放串行锁再进捕获 await 段。
     drop(_open);
@@ -331,6 +338,19 @@ fn open_still_current<R: Runtime>(window: &tauri::WebviewWindow<R>, gen: u64) ->
         let _ = window.hide();
     }
     false
+}
+
+/// 落位 + 硬化 + show（open 的公共尾段；销毁竞态重试路径复用同一套动作）。
+fn place_show_hub<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::WebviewWindow<R>,
+    center: Option<(f64, f64)>,
+) -> tauri::Result<()> {
+    if let Some(anchor) = anchor_center(app, center) {
+        place_hub_window(app, window, anchor);
+    }
+    crate::windowing::harden_overlay_window(window);
+    window.show()
 }
 
 /// 打开序列中途失败的回滚：仅当仍是本代时清会话（不误伤后来者）。

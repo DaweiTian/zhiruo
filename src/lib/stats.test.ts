@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   computeBadges,
   computeStats,
@@ -52,7 +52,16 @@ describe('countCharacters (mirrors Rust count_characters_matches_frontend_whites
  * 删历史即缩水；修复后 stored 存在时全部取自持久化统计（`daily`）。
  */
 describe('computeStats (persisted window fields survive history deletion)', () => {
-  const now = new Date()
+  // 固定基准时刻 + 冻结 Date：computeStats 内部取 new Date()，与用例侧的
+  // todayKey 必须同刻，否则收集→执行跨午夜时断言随机翻车（真实 flaky 面）。
+  const now = new Date(2026, 5, 15, 12, 0, 0)
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(now)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
   const buildKey = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(
       2,
@@ -129,7 +138,15 @@ describe('computeStats (persisted window fields survive history deletion)', () =
 
 /** 4.1 听写战绩：连续天数口径（含断签与「今天还没开始」的锚点回退）。 */
 describe('computeStats streaks (consecutive calendar days, break resets)', () => {
-  const now = new Date()
+  // 冻结 Date：computeStats 的「今天」与用例侧 dayKey 同刻（防跨午夜 flaky）。
+  const now = new Date(2026, 5, 15, 12, 0, 0)
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(now)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
   const buildKey = (offsetDays: number) => {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offsetDays)
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
@@ -356,7 +373,16 @@ describe('computeStats derived metrics (rate / per-session / WoW / weekday)', ()
       2,
       '0',
     )}`
-  const now = new Date()
+  // 冻结 Date：computeStats 的「今天」与用例侧 todayKey/prevKey 同刻
+  // （防收集→执行跨午夜时「今日语速 / 近窗字数」断言随机翻车）。
+  const now = new Date(2026, 5, 15, 12, 0, 0)
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(now)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
   const todayKey = buildKey(now)
 
   // 2024-01-01 是周一（与 useStatFormatters.formatWeekday 同基准）
@@ -394,6 +420,8 @@ describe('computeStats derived metrics (rate / per-session / WoW / weekday)', ()
     )
     expect(noAudio.charsPerMinute).toBeNull()
     expect(noAudio.todayCharsPerMinute).toBeNull()
+    // 全无 duration 的旧记录：平均时长也按「无时长」返 null，不是 0 秒/次
+    expect(noAudio.avgAudioMsPerSession).toBeNull()
     const empty = computeStats([], null, 7)
     expect(empty.charsPerMinute).toBeNull()
     expect(empty.avgCharsPerSession).toBeNull()

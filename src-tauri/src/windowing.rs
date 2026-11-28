@@ -111,9 +111,9 @@ pub const MAIN_DESTROY_DELAY: std::time::Duration = std::time::Duration::from_se
 
 /// 面板（picker / hub）WebView 的空闲销毁延迟：仿主窗生命周期回收隐藏窗的
 /// WebView2 内存。计时锚点是「最后一次 `ensure_*` 交出面板」——面板可见期间
-/// 到点自动放弃（可见性检查），重新获取面板会推进代际让旧定时器失效，所以
-/// 常用面板永远不会被拆掉，而闲置面板会在延迟后销毁、下次侧键/右键再走
-/// `build_*` 重建（首次弹出多几百 ms 冷启动，产品取舍如此）。
+/// 到点自动补挂（可见性未知也补挂，绝不冒进销毁），重新获取面板会推进代际让
+/// 旧定时器失效，所以常用面板永远不会被拆掉，而闲置面板会在延迟后销毁、下次
+/// 侧键/右键再走 `build_*` 重建（首次弹出多几百 ms 冷启动，产品取舍如此）。
 pub const PANEL_DESTROY_DELAY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Generation counter for the delayed-destroy timer. Every
@@ -579,27 +579,68 @@ pub fn clear_webview_ghost_titlebar<R: tauri::Runtime>(_window: &WebviewWindow<R
 ///
 /// macOS（WKWebView）/ Linux（WebKitGTK）没有这套浏览器快捷键，空实现；
 /// 两端残留的 Ctrl+F 等由 `Picker.tsx` 的页面级按键守卫兜住。
+///
+/// **同步屏障**：`with_webview` 从工作线程调用只是投递（fire-and-forget），
+/// 若加固落在 `show()` 之后，首次弹出会闪一帧 Reload 画面、快捷键翻转也赶
+/// 不上首开。故统一经 `run_on_main_thread` 执行并等它完成（主线程内联执行，
+/// 工作线程阻塞等待；闭包只做 COM 调用、不碰任何创建锁，无死锁面）。
 #[cfg(target_os = "windows")]
 pub fn disable_webview_browser_shortcuts<R: tauri::Runtime>(window: &WebviewWindow<R>) {
+    let handle = window.app_handle().clone();
+    let target = window.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let run = move || {
+        apply_browser_shortcut_kill(&target);
+        let _ = tx.send(());
+    };
+    if let Err(e) = handle.run_on_main_thread(run) {
+        log::warn!(
+            "disable_webview_browser_shortcuts: dispatch failed for {}: {e}",
+            window.label()
+        );
+        return;
+    }
+    // 主线程调用时闭包已在上面内联跑完；工作线程在此等它完成再返回。
+    if rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .is_err()
+    {
+        log::warn!(
+            "disable_webview_browser_shortcuts: timed out waiting for {}",
+            window.label()
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_browser_shortcut_kill<R: tauri::Runtime>(window: &WebviewWindow<R>) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
     use windows_core::Interface;
 
-    let _ = window.with_webview(|platform| {
+    let result = window.with_webview(|platform| {
         let controller = platform.controller();
         let Ok(webview) = (unsafe { controller.CoreWebView2() }) else {
+            log::warn!("disable_webview_browser_shortcuts: CoreWebView2 unavailable");
             return;
         };
         let Ok(settings) = (unsafe { webview.Settings() }) else {
+            log::warn!("disable_webview_browser_shortcuts: Settings unavailable");
             return;
         };
         unsafe {
             let _ = settings.SetIsZoomControlEnabled(false);
         }
         let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() else {
+            // 旧 WebView2 运行时没有 Settings3：浏览器快捷键关不掉（Ctrl+F
+            // 查找栏仍会弹），留痕便于诊断——页面层按键守卫兜不住浏览器 UI。
+            log::warn!(
+                "disable_webview_browser_shortcuts: ICoreWebView2Settings3 unavailable (old WebView2 runtime?); browser shortcuts stay enabled"
+            );
             return;
         };
         let mut enabled = windows_core::BOOL(1);
         if unsafe { settings3.AreBrowserAcceleratorKeysEnabled(&mut enabled) }.is_err() {
+            log::warn!("disable_webview_browser_shortcuts: read-back failed");
             return;
         }
         if !enabled.as_bool() {
@@ -611,6 +652,12 @@ pub fn disable_webview_browser_shortcuts<R: tauri::Runtime>(window: &WebviewWind
             }
         }
     });
+    if let Err(e) = result {
+        log::warn!(
+            "disable_webview_browser_shortcuts: with_webview failed for {}: {e}",
+            window.label()
+        );
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -764,6 +811,7 @@ pub fn schedule_main_window_destroy<R: tauri::Runtime>(app: &AppHandle<R>) {
         MAIN_WINDOW_LABEL,
         MAIN_DESTROY_DELAY,
         &DESTROY_GENERATION,
+        || false,
     );
 }
 
@@ -772,13 +820,17 @@ pub fn schedule_main_window_destroy<R: tauri::Runtime>(app: &AppHandle<R>) {
 /// Only the newest timer acts: the generation captured here must still be the
 /// current one when the timer fires, so "hidden -> reused within `delay`" can
 /// never be destroyed by an older timer (and neither can a hide -> reuse ->
-/// hide sequence get torn down early). Shared by the main window hide-to-tray
-/// path and the picker / hub idle-destroy path.
+/// hide sequence get torn down early). A window that is still visible, whose
+/// visibility cannot be determined, or whose panel is still marked open
+/// (`busy()`) when the timer fires is left alone and the timer re-arms itself
+/// for another `delay`. Shared by the main window hide-to-tray path and the
+/// picker / hub idle-destroy path.
 fn schedule_delayed_destroy<R: tauri::Runtime>(
     app: &AppHandle<R>,
     label: &'static str,
     delay: std::time::Duration,
     generation: &'static AtomicU64,
+    busy: fn() -> bool,
 ) {
     let gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
     let handle = app.clone();
@@ -794,11 +846,19 @@ fn schedule_delayed_destroy<R: tauri::Runtime>(
             if generation.load(Ordering::SeqCst) != gen {
                 return; // stale timer: the window was reopened in the meantime
             }
+            // 会话仍开着（面板已易主在先，show 可能在途）：不碰，补挂再等。
+            if busy() {
+                schedule_delayed_destroy(&checker, label, delay, generation, busy);
+                return;
+            }
             let Some(window) = checker.get_webview_window(label) else {
                 return;
             };
-            // Belt and braces: never tear down a window that is on screen.
-            if window.is_visible().unwrap_or(false) {
+            // 仍可见（或可见性未知）：本次不销毁，按原延迟补挂再等一轮——
+            // 面板跨过首个延迟仍开着时，隐藏后由下一轮定时器回收；可见性
+            // 查询失败按「未知」处理（补挂），绝不冒进销毁。
+            if !matches!(window.is_visible(), Ok(false)) {
+                schedule_delayed_destroy(&checker, label, delay, generation, busy);
                 return;
             }
             // `destroy` (unlike `close`) force-closes without emitting another
@@ -1130,6 +1190,8 @@ pub fn ensure_hub_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Webvie
     let _guard = HUB_CREATION_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // 先作废旧定时器再取窗（`ensure_picker_window` 同纪律）。
+    HUB_DESTROY_GENERATION.fetch_add(1, Ordering::SeqCst);
     let window = if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
         harden_overlay_window(&window);
         window
@@ -1153,6 +1215,7 @@ pub fn ensure_hub_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Webvie
         HUB_WINDOW_LABEL,
         PANEL_DESTROY_DELAY,
         &HUB_DESTROY_GENERATION,
+        crate::hub::is_open,
     );
     Some(window)
 }
@@ -1213,6 +1276,9 @@ pub fn ensure_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
     let _guard = PICKER_CREATION_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // 先作废旧定时器再取窗（对齐 `ensure_main_window` 的 cancel-first 纪律）：
+    // 到点的销毁闭包一旦看到新代际就会退让，交出的句柄不会被旧定时器误杀。
+    PICKER_DESTROY_GENERATION.fetch_add(1, Ordering::SeqCst);
     let window = if let Some(window) = app.get_webview_window(PICKER_WINDOW_LABEL) {
         harden_picker_window(&window);
         window
@@ -1229,11 +1295,13 @@ pub fn ensure_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
     };
     // 交出即挂空闲销毁（新代际使旧定时器失效 = 顺带取消）：面板常用时每代
     // 都被新定时器顶掉，闲置 [`PANEL_DESTROY_DELAY`] 才真的拆，下次再重建。
+    // `busy` = 面板会话仍开（show 在途）时销毁闭包退让补挂。
     schedule_delayed_destroy(
         app,
         PICKER_WINDOW_LABEL,
         PANEL_DESTROY_DELAY,
         &PICKER_DESTROY_GENERATION,
+        crate::picker::is_open,
     );
     Some(window)
 }

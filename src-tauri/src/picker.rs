@@ -147,11 +147,14 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
         session.open_gen
     };
 
-    let Some(window) = crate::windowing::ensure_picker_window(app) else {
-        log::warn!("picker: picker window unavailable");
-        rollback_open(gen);
-        crate::events::session_error(app, &json!({ "message": "快速插入面板窗口不可用。" }));
-        return;
+    let mut window = match crate::windowing::ensure_picker_window(app) {
+        Some(window) => window,
+        None => {
+            log::warn!("picker: picker window unavailable");
+            rollback_open(gen);
+            crate::events::session_error(app, &json!({ "message": "快速插入面板窗口不可用。" }));
+            return;
+        }
     };
     // 宽度记忆：每次打开都按持久化的 `picker.panelWidth` 落位（拖拽调宽只
     // 改这一份），保证用户设置的大小一直有效。
@@ -159,14 +162,23 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
         .try_state::<crate::state::AppState>()
         .map(|s| crate::config::clamp_panel_width(s.config.load().picker.panel_width))
         .unwrap_or(PICKER_WINDOW_W);
-    let _ = window.set_size(tauri::LogicalSize::new(width, PICKER_WINDOW_H));
     let (px, py) = cursor;
-    place_picker_window(app, &window, (px as f64, py as f64));
-    crate::windowing::harden_overlay_window(&window);
-    if let Err(e) = window.show() {
-        log::warn!("picker: show failed: {e}");
-        rollback_open(gen);
-        return;
+    let anchor = (px as f64, py as f64);
+    if place_show_picker(app, &window, width, anchor).is_err() {
+        // 极小概率竞态：空闲销毁恰好撞上本次打开（show 落在销毁之后）。
+        // 重建后整套落位再试一次，仍失败才回滚放弃。
+        log::warn!("picker: show failed; rebuilding once and retrying");
+        let Some(rebuilt) = crate::windowing::ensure_picker_window(app) else {
+            rollback_open(gen);
+            return;
+        };
+        if place_show_picker(app, &rebuilt, width, anchor).is_err() {
+            rollback_open(gen);
+            return;
+        }
+        // 重试成功必须换绑新句柄：旧的已销毁，后续 set_focus / 竞态复查
+        // hide 拿旧句柄会静默失败（丢键盘导航、留幽灵面板）。
+        window = rebuilt;
     }
     // 键盘导航需要输入焦点（hub 是纯点击面板所以 non-focusable，这里相反）。
     let _ = window.set_focus();
@@ -184,6 +196,21 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
 
     let payload = picker_payload(focus, gen);
     crate::events::picker_update(app, &payload);
+}
+
+/// 落位 + 硬化 + show（open 的公共尾段；销毁竞态重试路径复用同一套动作）。
+/// 硬化走 [`crate::windowing::harden_picker_window`]（含 WebView2 浏览器
+/// 快捷键关闭），与 `ensure_picker_window` 同一套，不漏关 Ctrl+F。
+fn place_show_picker<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::WebviewWindow<R>,
+    width: f64,
+    anchor: (f64, f64),
+) -> tauri::Result<()> {
+    let _ = window.set_size(tauri::LogicalSize::new(width, PICKER_WINDOW_H));
+    place_picker_window(app, window, anchor);
+    crate::windowing::harden_picker_window(window);
+    window.show()
 }
 
 /// 打开序列中途失败的回滚：仅当仍是本代时清会话（不误伤后来者）。

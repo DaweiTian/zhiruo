@@ -415,6 +415,9 @@ export function Picker() {
   // Home/End 让位给文本编辑；↑/↓、Enter 仍驱动列表（命令面板手感）。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // 输入法组词中（IME composition，keyCode 229 兜老 WebView）绝不抢键：
+      // 否则组词中的 Enter 会误注入条目、Esc 取消候选会顺带收面板/清搜索词。
+      if (event.isComposing || event.keyCode === 229) return
       const mod = event.ctrlKey || event.metaKey
       if (mod && !event.altKey && event.key.toLowerCase() === 'f') {
         event.preventDefault()

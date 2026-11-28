@@ -46,7 +46,8 @@ function StatCell({
 }
 
 export default function StatsOverview({ stats }: StatsOverviewProps) {
-  const { t, formatNumber, formatDuration, formatPeakDay, formatWeekday } = useStatFormatters()
+  const { t, formatNumber, formatDuration, formatDurationPrecise, formatPeakDay, formatWeekday } =
+    useStatFormatters()
   const rangeLabel = t('home.range.label', { count: rangeDays })
 
   return (
@@ -132,7 +133,7 @@ export default function StatsOverview({ stats }: StatsOverviewProps) {
           stats.avgAudioMsPerSession === null
             ? '—'
             : t('home.stats.avgSessionDuration', {
-                value: formatDuration(stats.avgAudioMsPerSession),
+                value: formatDurationPrecise(stats.avgAudioMsPerSession),
               })
         }
       />

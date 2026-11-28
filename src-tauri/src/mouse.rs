@@ -1103,8 +1103,15 @@ mod win {
         let mut hook = install_hook_or_schedule_retry(thread_id);
         loop {
             let status = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
-            if status == 0 || status == -1 {
-                return; // WM_QUIT or retrieval failure: nothing left to pump
+            if status == 0 {
+                return; // WM_QUIT: nothing left to pump
+            }
+            if status == -1 {
+                // 取消息失败（罕见，参数错误级）：记日志后继续泵——钩子存活
+                // 依赖本循环不退；短睡防持久性错误变热循环。
+                log::warn!("mouse: GetMessageW failed; keeping the hook pump alive");
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
             }
             if hook.is_null() && msg.message == WM_APP_HOOK_RETRY {
                 hook = install_hook_or_schedule_retry(thread_id);
@@ -1137,7 +1144,10 @@ mod win {
             std::thread::spawn(move || {
                 std::thread::sleep(HOOK_RETRY_INTERVAL);
                 unsafe {
-                    let _ = PostThreadMessageW(thread_id, WM_APP_HOOK_RETRY, 0, 0);
+                    if PostThreadMessageW(thread_id, WM_APP_HOOK_RETRY, 0, 0) == 0 {
+                        // 投递失败 = 重试链中断（队列已毁等极端态）：留痕诊断
+                        log::warn!("mouse: PostThreadMessageW hook-retry failed");
+                    }
                 }
             });
         }

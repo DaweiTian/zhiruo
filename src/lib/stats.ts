@@ -363,7 +363,10 @@ export function computeStats(
     charsPerMinute: charsPerMinute(totalCharacters, totalAudioMs),
     todayCharsPerMinute: charsPerMinute(todayCharacters, todayAudioMs),
     avgCharsPerSession: totalSessions > 0 ? totalCharacters / totalSessions : null,
-    avgAudioMsPerSession: totalSessions > 0 ? totalAudioMs / totalSessions : null,
+    // 旧记录全无 duration 时 audioMs 合计为 0：按「无时长」约定返 null（显示 —），
+    // 不是 0 秒/次。
+    avgAudioMsPerSession:
+      totalSessions > 0 && totalAudioMs > 0 ? totalAudioMs / totalSessions : null,
     prevRecentCharacters,
     recentDeltaPercent:
       prevRecentCharacters > 0

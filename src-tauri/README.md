@@ -66,7 +66,8 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   **隐藏 WebView 空闲回收**：`schedule_delayed_destroy`（代际 + 可见性双检，
   `schedule_main_window_destroy` 与 picker/hub 共用）——主窗隐藏 5 分钟
   （`MAIN_DESTROY_DELAY`）销毁 WebView，picker/hub 交出面板时挂 `PANEL_DESTROY_DELAY`
-  （30 分钟）闲置销毁（常用面板每代被新定时器顶掉、可见期间到点自动放弃），
+  （30 分钟）闲置销毁（常用面板每代被新定时器顶掉、可见/占用期间到点自动
+  **补挂**再等一轮），
   销毁后走各自 `build_*` 重建，省下隐藏 WebView2 的常驻内存。**主窗蓝色焦点边框（0.5.5 实测第三条）**：
   Win11 主窗获焦时 DWM 会重画系统强调色 1px 焦点边框——MSDN 明示 app「负责按状态变化（如窗口
   激活）改边框色」，故**创建时设一次不够**，必须在**每次激活重申** `DWMWA_BORDER_COLOR=DWMWA_COLOR_NONE`

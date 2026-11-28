@@ -192,7 +192,8 @@ export default function HomePage() {
       } catch (error) {
         console.error('Failed to load history:', error)
       } finally {
-        if (active && showLoading) setLoading(false)
+        // 被取代的 showLoading 请求不得提前关掉新一轮的加载指示
+        if (active && showLoading && seq === requestSeq) setLoading(false)
       }
     }
     loadData()
@@ -208,6 +209,11 @@ export default function HomePage() {
 
   const stats = useMemo(() => computeStats(historyItems, storedStats), [historyItems, storedStats])
   const badges = useMemo(() => computeBadges(stats), [stats])
+  // 环比展示值钳制 ±999%：上一窗极小、本窗极大时百分比会爆表（↑999999%）。
+  const deltaPercent =
+    stats.recentDeltaPercent === null
+      ? null
+      : Math.max(-999, Math.min(999, stats.recentDeltaPercent))
   const isMac = window.electronAPI.platform === 'darwin'
   const effectivePtt = pttKey || (isMac ? 'Alt' : 'Control+Shift+Space')
 
@@ -295,14 +301,12 @@ export default function HomePage() {
                 value={formatNumber(stats.recentCharacters)}
                 label={t('home.recent7')}
                 sub={
-                  stats.recentDeltaPercent === null
+                  deltaPercent === null
                     ? undefined
-                    : stats.recentDeltaPercent > 0
-                      ? t('home.stats.weekDelta.up', { percent: stats.recentDeltaPercent })
-                      : stats.recentDeltaPercent < 0
-                        ? t('home.stats.weekDelta.down', {
-                            percent: Math.abs(stats.recentDeltaPercent),
-                          })
+                    : deltaPercent > 0
+                      ? t('home.stats.weekDelta.up', { percent: deltaPercent })
+                      : deltaPercent < 0
+                        ? t('home.stats.weekDelta.down', { percent: Math.abs(deltaPercent) })
                         : t('home.stats.weekDelta.flat')
                 }
               />

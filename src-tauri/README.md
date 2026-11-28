@@ -58,8 +58,12 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   关掉 Ctrl+F 查找栏 / Ctrl+P 打印 / F5 刷新 / F12 等浏览器级快捷键（编辑键
   Ctrl+X/C/V/A/Z 照常），`IsZoomControlEnabled=false` 关缩放；翻转后补一次
   `Reload()` 保证生效——官方样例注记设置要到下次导航才生效，读回旧值决定是否
-  翻转，每个 WebView 实例最多重载一次；面板自带搜索，绝不能弹 WebView 查找栏；
-  macOS/Linux 空实现，由 `Picker.tsx` 页面级按键守卫兜住）。**主窗固定尺寸**：
+  翻转，每个 WebView 实例最多重载一次；**Reload 是异步导航，翻转触发它时必须
+  等落地再返回**——show 紧随其后时页面正在重载，`picker-update` 会被重置中的
+  页面吞掉（面板「闪一下就空」）；返回 `HardenOutcome`，WebView2 未就绪
+  （`NotReady`，窗口刚建）由 `harden_app_windows` 在窗口仍隐藏时延迟重试，
+  让设置在首开前就位、show 路径不再 Reload；面板自带搜索，绝不能弹 WebView
+  查找栏；macOS/Linux 空实现，由 `Picker.tsx` 页面级按键守卫兜住）。**主窗固定尺寸**：
   1100×720、`resizable:false` + `maximizable:false`（`tauri.conf.json` 与
   `build_main_window` 同步）——可调/最大化的窗口只会把居中布局拉散、只剩中间
   一块内容；标题栏也因此只留最小化/关闭（无最大化按钮、双击拖拽区无动作）。
@@ -396,7 +400,10 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   "观察不拦截"——浏览器前进/后退随之失效，产品确认接受），down 走 enqueue 按
   认领路由（`picker.enabled` → 速插面板 toggle；落点 `hub` 的键（x1/x2 action
   `hub`，位掩码 `PickerConfig::hub_button_mask`）→
-  选区 hub 以鼠标为环心，面板开关不影响它），两面板互斥、后开先关；无人认领
+  选区 hub 以鼠标为环心，面板开关不影响它），两面板互斥、后开先关；**同键
+  150ms 内的重复投递按一次物理按下防抖**（`SIDE_DEBOUNCE`——开关抖动 / 驱动
+  双发会让 `picker::toggle` 开了又关、「闪一下就没了」；hub 路径是纯打开语义
+  本就免疫，速插面板须自防），真正连按仍正常 toggle；无人认领
   的侧键完全放行（前进/后退保留）。非 Windows 为 no-op stub
   （无钩子即保持旧行为、不回归）。
   **中键 PTT**：`WM_MBUTTONDOWN` 启动会话、

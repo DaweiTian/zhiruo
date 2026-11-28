@@ -910,6 +910,16 @@ mod win {
         }
     }
 
+    /// Side-button debounce window: two `SideButton` events for the same button
+    /// inside this span are one physical press (switch chatter / driver
+    /// double-fire), not a deliberate toggle. Without this the second event
+    /// flips `picker::toggle` straight back — the panel opens and closes in the
+    /// same breath ("flash and vanish"). The hub is immune only because its
+    /// side-button path is open-not-toggle; the picker must defend itself. A
+    /// genuine second press lands outside the window and toggles normally.
+    const SIDE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+    static LAST_SIDE_BUTTON: Mutex<Option<(u8, std::time::Instant)>> = Mutex::new(None);
+
     /// Worker-side X1/X2: route the click to its assigned panel — a hub 落点
     /// (x1/x2 action `hub`) opens the selection hub at the pointer,
     /// every other handled button toggles the quick-insert panel. The two
@@ -917,6 +927,18 @@ mod win {
     /// side-button swap never stacks two popups.
     /// 与中键 PTT 同款守卫：设置热键录制期间不打扰。
     fn handle_side_button(button: u8, cursor: (i32, i32)) {
+        {
+            let mut last = LAST_SIDE_BUTTON
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((prev_button, at)) = *last {
+                if prev_button == button && at.elapsed() < SIDE_DEBOUNCE {
+                    log::debug!("mouse: side-button press debounced (button {button})");
+                    return;
+                }
+            }
+            *last = Some((button, std::time::Instant::now()));
+        }
         let Some(app) = APP.get() else {
             return;
         };

@@ -550,12 +550,29 @@ pub fn harden_overlay_window<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
 #[cfg(not(target_os = "windows"))]
 pub fn harden_main_window<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
 
+/// [`disable_webview_browser_shortcuts`] / [`harden_picker_window`] 的结果。
+/// WebView2 的初始化是异步的——窗口刚建好就加固大概率拿不到 `CoreWebView2`，
+/// 调用方（[`harden_app_windows`]）据此在窗口仍隐藏时延迟重试；show 路径则
+/// 无需重试（面板可见期间 WebView2 必然已就绪）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardenOutcome {
+    /// 已关过，或本次翻转完成且没触发 Reload（设置即刻生效）。
+    Applied,
+    /// 本次翻转并触发了 Reload，且已等导航落地（见
+    /// [`disable_webview_browser_shortcuts`] 的同步说明）。
+    AppliedAfterReload,
+    /// WebView2 尚未就绪（窗口刚建 / controller 还没起来）：稍后重试即可。
+    NotReady,
+    /// 不可恢复（旧 WebView2 运行时 / COM 调用失败）：浏览器快捷键关不掉。
+    Failed,
+}
+
 /// Picker hardening: capsule 般的框/背景抑制，外加关掉 WebView2 浏览器快捷键
 /// ——面板自带搜索，绝不能让 WebView 的查找栏抢 Ctrl+F。Idempotent，配置建的
 /// 窗口（`harden_app_windows`）与重建路径共用。
-pub fn harden_picker_window<R: tauri::Runtime>(window: &WebviewWindow<R>) {
+pub fn harden_picker_window<R: tauri::Runtime>(window: &WebviewWindow<R>) -> HardenOutcome {
     harden_overlay_window(window);
-    disable_webview_browser_shortcuts(window);
+    disable_webview_browser_shortcuts(window)
 }
 
 /// Non-Windows stub: the WebView2 stale-bar mitigation is Windows-only, so
@@ -584,47 +601,64 @@ pub fn clear_webview_ghost_titlebar<R: tauri::Runtime>(_window: &WebviewWindow<R
 /// 若加固落在 `show()` 之后，首次弹出会闪一帧 Reload 画面、快捷键翻转也赶
 /// 不上首开。故统一经 `run_on_main_thread` 执行并等它完成（主线程内联执行，
 /// 工作线程阻塞等待；闭包只做 COM 调用、不碰任何创建锁，无死锁面）。
+///
+/// **Reload 落地**：`Reload()` 是异步导航，同步屏障只保证「翻转动作」先于
+/// show，不保证「导航完成」先于 show。show 紧随其后时页面正在重载，随后的
+/// `picker-update` 会被重置中的页面吞掉（React 重新挂载、监听器重建），面板
+/// 表现为「闪一下就空/透明」。故翻转触发了 Reload 时，在 worker 线程再等一拍
+/// 让导航落地（睡 worker，不卡主线程）。
 #[cfg(target_os = "windows")]
-pub fn disable_webview_browser_shortcuts<R: tauri::Runtime>(window: &WebviewWindow<R>) {
+pub fn disable_webview_browser_shortcuts<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+) -> HardenOutcome {
     let handle = window.app_handle().clone();
     let target = window.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let run = move || {
-        apply_browser_shortcut_kill(&target);
-        let _ = tx.send(());
+        let _ = tx.send(apply_browser_shortcut_kill(&target));
     };
     if let Err(e) = handle.run_on_main_thread(run) {
         log::warn!(
             "disable_webview_browser_shortcuts: dispatch failed for {}: {e}",
             window.label()
         );
-        return;
+        return HardenOutcome::Failed;
     }
     // 主线程调用时闭包已在上面内联跑完；工作线程在此等它完成再返回。
-    if rx
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .is_err()
-    {
-        log::warn!(
-            "disable_webview_browser_shortcuts: timed out waiting for {}",
-            window.label()
-        );
+    match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok(HardenOutcome::AppliedAfterReload) => {
+            // 本地 index.html 的 Reload 通常 <200ms，400ms 留余量。
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            HardenOutcome::AppliedAfterReload
+        }
+        Ok(outcome) => outcome,
+        Err(_) => {
+            log::warn!(
+                "disable_webview_browser_shortcuts: timed out waiting for {}",
+                window.label()
+            );
+            HardenOutcome::Failed
+        }
     }
 }
 
 #[cfg(target_os = "windows")]
-fn apply_browser_shortcut_kill<R: tauri::Runtime>(window: &WebviewWindow<R>) {
+fn apply_browser_shortcut_kill<R: tauri::Runtime>(window: &WebviewWindow<R>) -> HardenOutcome {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
     use windows_core::Interface;
 
-    let result = window.with_webview(|platform| {
+    let outcome = std::sync::Arc::new(std::sync::Mutex::new(HardenOutcome::Failed));
+    let outcome_in = outcome.clone();
+    let result = window.with_webview(move |platform| {
         let controller = platform.controller();
         let Ok(webview) = (unsafe { controller.CoreWebView2() }) else {
             log::warn!("disable_webview_browser_shortcuts: CoreWebView2 unavailable");
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::NotReady;
             return;
         };
         let Ok(settings) = (unsafe { webview.Settings() }) else {
             log::warn!("disable_webview_browser_shortcuts: Settings unavailable");
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::NotReady;
             return;
         };
         unsafe {
@@ -636,19 +670,26 @@ fn apply_browser_shortcut_kill<R: tauri::Runtime>(window: &WebviewWindow<R>) {
             log::warn!(
                 "disable_webview_browser_shortcuts: ICoreWebView2Settings3 unavailable (old WebView2 runtime?); browser shortcuts stay enabled"
             );
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::Failed;
             return;
         };
         let mut enabled = windows_core::BOOL(1);
         if unsafe { settings3.AreBrowserAcceleratorKeysEnabled(&mut enabled) }.is_err() {
             log::warn!("disable_webview_browser_shortcuts: read-back failed");
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::Failed;
             return;
         }
         if !enabled.as_bool() {
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::Applied;
             return; // 已关过：不要重复 Reload
         }
         unsafe {
             if settings3.SetAreBrowserAcceleratorKeysEnabled(false).is_ok() {
                 let _ = webview.Reload();
+                *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) =
+                    HardenOutcome::AppliedAfterReload;
+            } else {
+                *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::Failed;
             }
         }
     });
@@ -657,11 +698,18 @@ fn apply_browser_shortcut_kill<R: tauri::Runtime>(window: &WebviewWindow<R>) {
             "disable_webview_browser_shortcuts: with_webview failed for {}: {e}",
             window.label()
         );
+        return HardenOutcome::Failed;
     }
+    let outcome = outcome.lock().unwrap_or_else(|p| p.into_inner());
+    *outcome
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn disable_webview_browser_shortcuts<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
+pub fn disable_webview_browser_shortcuts<R: tauri::Runtime>(
+    _window: &WebviewWindow<R>,
+) -> HardenOutcome {
+    HardenOutcome::Applied
+}
 
 /// Ask the WebView2 runtime for a **fully transparent** default background
 /// *before* it creates its environment, through the documented
@@ -740,7 +788,21 @@ pub fn harden_app_windows<R: tauri::Runtime>(app: &AppHandle<R>) {
             OVERLAY_WINDOW_LABEL | SESSION_WINDOW_LABEL | HUB_WINDOW_LABEL => {
                 harden_overlay_window(&window)
             }
-            PICKER_WINDOW_LABEL => harden_picker_window(&window),
+            PICKER_WINDOW_LABEL => {
+                // WebView2 初始化是异步的：setup 阶段大概率拿不到 CoreWebView2
+                // （NotReady）。延迟重试——此时窗口仍隐藏，翻转 + Reload 无感；
+                // 用户首次按侧键时守卫已生效，show 路径不再 Reload（那才是
+                // 「闪一下就没了」的根因）。
+                if harden_picker_window(&window) == HardenOutcome::NotReady {
+                    let app = app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(800));
+                        if let Some(win) = app.get_webview_window(PICKER_WINDOW_LABEL) {
+                            let _ = harden_picker_window(&win);
+                        }
+                    });
+                }
+            }
             _ => {}
         }
     }

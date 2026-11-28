@@ -538,8 +538,12 @@
     "emptyClipboard": "Nothing copied yet. Copied text and images will show up here.",
     "imageEntry": "Image",
     "insertImage": "Insert as image",
-    "hint": "←→ switch tab · ↑↓ move · Enter insert · Shift+Enter insert as image · Delete remove · Esc close",
+    "hint": "←→ switch tab · ↑↓ move · Enter insert · Shift+Enter insert as image · Delete remove · Ctrl+F search · Esc close",
     "resizeHint": "Drag to resize the panel width",
+    "search": "Search entries",
+    "searchPlaceholder": "Search…",
+    "searchNoResults": "No matches for “{{q}}”",
+    "searchClear": "Clear search",
     "insertFailed": "Insert failed — the content is on your clipboard, paste it manually",
     "pin": "Pin to snippets",
     "unpin": "Unpin",
@@ -564,8 +568,6 @@
   "titleBar": {
     "label": "Window title bar",
     "minimize": "Minimize",
-    "maximize": "Maximize",
-    "restore": "Restore",
     "close": "Close"
   },
   "window": {

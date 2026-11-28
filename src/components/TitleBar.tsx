@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { Minus, Square, Maximize2, X } from 'lucide-react'
+import { Minus, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { BrandMark } from '@/components/BrandMark'
@@ -17,45 +17,13 @@ function getCurrentWindowSafe(): TauriWindow | null {
 
 export default function TitleBar() {
   const { t } = useTranslation()
-  const [isMaximized, setIsMaximized] = useState(false)
   const isMac = window.electronAPI.platform === 'darwin'
   // Lazily resolved once: reading a ref during render is not allowed.
   const [win] = useState<TauriWindow | null>(getCurrentWindowSafe)
 
-  useEffect(() => {
-    if (!win) return
-
-    let mounted = true
-    const update = async () => {
-      try {
-        const maximized = await win.isMaximized()
-        if (mounted) setIsMaximized(maximized)
-      } catch {
-        // Ignore in browser preview.
-      }
-    }
-    void update()
-
-    const onResize = () => void update()
-    window.addEventListener('resize', onResize)
-    return () => {
-      mounted = false
-      window.removeEventListener('resize', onResize)
-    }
-  }, [win])
-
   const handleMinimize = async () => {
     try {
       await win?.minimize()
-    } catch {
-      /* ignore */
-    }
-  }
-
-  const handleToggleMaximize = async () => {
-    try {
-      await win?.toggleMaximize()
-      setIsMaximized((prev) => !prev)
     } catch {
       /* ignore */
     }
@@ -68,8 +36,6 @@ export default function TitleBar() {
       /* ignore */
     }
   }
-
-  const handleDragDoubleClick = () => void handleToggleMaximize()
 
   return (
     <header
@@ -89,15 +55,11 @@ export default function TitleBar() {
         </span>
       </div>
 
-      {/* 拖拽区 - Tauri v2 要求元素本身带 data-tauri-drag-region */}
-      <div
-        className="flex flex-1 items-center"
-        data-tauri-drag-region
-        onDoubleClick={handleDragDoubleClick}
-        aria-hidden="true"
-      />
+      {/* 拖拽区 - Tauri v2 要求元素本身带 data-tauri-drag-region。窗口固定尺寸
+          （不可最大化/缩放），双击拖拽区不做任何事。 */}
+      <div className="flex flex-1 items-center" data-tauri-drag-region aria-hidden="true" />
 
-      {/* 窗口控制按钮 */}
+      {/* 窗口控制按钮（固定尺寸：无最大化，仅最小化 / 关闭） */}
       <div className="no-drag flex items-stretch">
         <button
           type="button"
@@ -107,19 +69,6 @@ export default function TitleBar() {
           className="inline-flex h-full w-[46px] cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60"
         >
           <Minus className="h-4 w-4" strokeWidth={1.8} />
-        </button>
-        <button
-          type="button"
-          onClick={handleToggleMaximize}
-          title={isMaximized ? t('titleBar.restore') : t('titleBar.maximize')}
-          aria-label={isMaximized ? t('titleBar.restore') : t('titleBar.maximize')}
-          className="inline-flex h-full w-[46px] cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60"
-        >
-          {isMaximized ? (
-            <Square className="h-3.5 w-3.5" strokeWidth={1.8} />
-          ) : (
-            <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.8} />
-          )}
         </button>
         <button
           type="button"

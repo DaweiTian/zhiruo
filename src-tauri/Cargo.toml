@@ -46,6 +46,10 @@ bytes = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_System_DataExchange"] }
+windows-core = "0.62"
+# 与 tauri/wry 同树（webview2-com 0.39）：PlatformWebview 的 COM 类型即出自此，
+# `windowing::disable_webview_browser_shortcuts` 靠它关 WebView2 浏览器快捷键。
+webview2-com = "0.39"
 clipboard-win = "5"
 
 [features]

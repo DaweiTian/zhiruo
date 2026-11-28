@@ -533,10 +533,71 @@ pub fn harden_overlay_window<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
 #[cfg(not(target_os = "windows"))]
 pub fn harden_main_window<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
 
+/// Picker hardening: capsule 般的框/背景抑制，外加关掉 WebView2 浏览器快捷键
+/// ——面板自带搜索，绝不能让 WebView 的查找栏抢 Ctrl+F。Idempotent，配置建的
+/// 窗口（`harden_app_windows`）与重建路径共用。
+pub fn harden_picker_window<R: tauri::Runtime>(window: &WebviewWindow<R>) {
+    harden_overlay_window(window);
+    disable_webview_browser_shortcuts(window);
+}
+
 /// Non-Windows stub: the WebView2 stale-bar mitigation is Windows-only, so
 /// there is nothing to do elsewhere.
 #[cfg(not(target_os = "windows"))]
 pub fn clear_webview_ghost_titlebar<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
+
+/// 关闭 WebView2 自带的浏览器级快捷键与缩放（快速插入面板用）。
+///
+/// Why this exists: WebView2 把 Ctrl+F 查找栏、Ctrl+P 打印、F5/Ctrl+R 刷新、
+/// F12 开发者工具、Ctrl+± 缩放当作**浏览器**功能处理，页面层 `preventDefault`
+/// 拦不住。剪贴板弹窗是固定尺寸的工具面板，自带搜索框——WebView 的查找栏
+/// 既抢快捷键又破坏观感，必须在宿主层关掉。
+///
+/// 实现：`ICoreWebView2Settings3::AreBrowserAcceleratorKeysEnabled = false`
+/// （官方口径：只关浏览器功能键，Ctrl+X/C/V/A/Z 等编辑键照常）+
+/// `ICoreWebView2Settings::IsZoomControlEnabled = false`（Ctrl+滚轮缩放会把
+/// 固定布局撑坏）。设置项按官方样例注记要到**下次导航**才生效，因此翻转
+/// 后立刻补一次 `Reload()`——面板常驻隐藏，重载无感。读回当前值决定是否
+/// 翻转：每个 WebView 实例最多重载一次，show 路径的重复加固不会反复刷。
+///
+/// macOS（WKWebView）/ Linux（WebKitGTK）没有这套浏览器快捷键，空实现；
+/// 两端残留的 Ctrl+F 等由 `Picker.tsx` 的页面级按键守卫兜住。
+#[cfg(target_os = "windows")]
+pub fn disable_webview_browser_shortcuts<R: tauri::Runtime>(window: &WebviewWindow<R>) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows_core::Interface;
+
+    let _ = window.with_webview(|platform| {
+        let controller = platform.controller();
+        let Ok(webview) = (unsafe { controller.CoreWebView2() }) else {
+            return;
+        };
+        let Ok(settings) = (unsafe { webview.Settings() }) else {
+            return;
+        };
+        unsafe {
+            let _ = settings.SetIsZoomControlEnabled(false);
+        }
+        let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() else {
+            return;
+        };
+        let mut enabled = windows_core::BOOL(1);
+        if unsafe { settings3.AreBrowserAcceleratorKeysEnabled(&mut enabled) }.is_err() {
+            return;
+        }
+        if !enabled.as_bool() {
+            return; // 已关过：不要重复 Reload
+        }
+        unsafe {
+            if settings3.SetAreBrowserAcceleratorKeysEnabled(false).is_ok() {
+                let _ = webview.Reload();
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn disable_webview_browser_shortcuts<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
 
 /// Ask the WebView2 runtime for a **fully transparent** default background
 /// *before* it creates its environment, through the documented
@@ -609,11 +670,13 @@ pub fn harden_app_windows<R: tauri::Runtime>(app: &AppHandle<R>) {
             MAIN_WINDOW_LABEL => harden_main_window(&window),
             // The session capsule is the overlay's twin (same shape, same
             // no-activate / no-frame requirements), so it gets the same
-            // hardening pass. The picker is focusable (keyboard nav) but
-            // shares the frame-suppression / backdrop work.
-            OVERLAY_WINDOW_LABEL | SESSION_WINDOW_LABEL | HUB_WINDOW_LABEL | PICKER_WINDOW_LABEL => {
+            // hardening pass. The picker is focusable (keyboard nav) and owns
+            // its own search UI, so it additionally kills the WebView2 browser
+            // shortcuts (Ctrl+F find bar etc.).
+            OVERLAY_WINDOW_LABEL | SESSION_WINDOW_LABEL | HUB_WINDOW_LABEL => {
                 harden_overlay_window(&window)
             }
+            PICKER_WINDOW_LABEL => harden_picker_window(&window),
             _ => {}
         }
     }
@@ -790,9 +853,12 @@ pub fn open_main_window<R: tauri::Runtime>(app: &AppHandle<R>, route: &str) {
     });
 }
 
-/// Rebuild the main window with the same shape as the `main` entry in
-/// `tauri.conf.json` (1100x720, min 600x500, `decorations: false`, centered).
-/// Keep the two in sync when the config changes.
+/// Rebuild the main window with the exact same shape as the `main` entry in
+/// `tauri.conf.json` (1100x720, **fixed size** - not resizable, not maximizable,
+/// `decorations: false`, centered). Keep the two in sync when the config
+/// changes. The size is deliberately locked: the shell (sidebar + route views)
+/// is laid out for this viewport, and a maximized / freely resized window only
+/// stretched the empty area around the centered content column.
 ///
 /// One deliberate difference: `tauri.conf.json` creates the window **hidden**
 /// (`"visible": false"`, so an autostart launch can stay silent - see
@@ -816,8 +882,8 @@ fn build_main_window<R: tauri::Runtime>(
     )
     .title("芷若")
     .inner_size(1100.0, 720.0)
-    .min_inner_size(600.0, 500.0)
-    .resizable(true)
+    .resizable(false)
+    .maximizable(false)
     .fullscreen(false)
     .center()
     .decorations(false)
@@ -1100,7 +1166,7 @@ pub fn ensure_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(window) = app.get_webview_window(PICKER_WINDOW_LABEL) {
-        harden_overlay_window(&window);
+        harden_picker_window(&window);
         return Some(window);
     }
     match build_picker_window(app) {
@@ -1108,7 +1174,7 @@ pub fn ensure_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
         Err(e) => {
             log::warn!("picker window build failed ({e}); falling back to the existing window");
             let window = app.get_webview_window(PICKER_WINDOW_LABEL)?;
-            harden_overlay_window(&window);
+            harden_picker_window(&window);
             Some(window)
         }
     }
@@ -1151,6 +1217,6 @@ fn build_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<W
         }
     });
 
-    harden_overlay_window(&window);
+    harden_picker_window(&window);
     Ok(window)
 }

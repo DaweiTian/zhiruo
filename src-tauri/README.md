@@ -52,7 +52,17 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   自动套一层次生 Acrylic 背板，而背板是"采样其下层"的，故胶囊叠在自家浅色主窗口上才
   显白/灰矩形（叠桌面/他应用无此采样）；main：仅去 DWM 焦点框
   （`DWMWA_BORDER_COLOR=NONE`），
-  **不加** `WS_EX_NOACTIVATE`，保留应用自绘 CSS 边框）。**主窗蓝色焦点边框（0.5.5 实测第三条）**：
+  **不加** `WS_EX_NOACTIVATE`，保留应用自绘 CSS 边框）；picker 另走
+  `harden_picker_window`（= overlay 硬化 + `disable_webview_browser_shortcuts`
+  ——WebView2 `ICoreWebView2Settings3::AreBrowserAcceleratorKeysEnabled=false`
+  关掉 Ctrl+F 查找栏 / Ctrl+P 打印 / F5 刷新 / F12 等浏览器级快捷键（编辑键
+  Ctrl+X/C/V/A/Z 照常），`IsZoomControlEnabled=false` 关缩放；翻转后补一次
+  `Reload()` 保证生效——官方样例注记设置要到下次导航才生效，读回旧值决定是否
+  翻转，每个 WebView 实例最多重载一次；面板自带搜索，绝不能弹 WebView 查找栏；
+  macOS/Linux 空实现，由 `Picker.tsx` 页面级按键守卫兜住）。**主窗固定尺寸**：
+  1100×720、`resizable:false` + `maximizable:false`（`tauri.conf.json` 与
+  `build_main_window` 同步）——可调/最大化的窗口只会把居中布局拉散、只剩中间
+  一块内容；标题栏也因此只留最小化/关闭（无最大化按钮、双击拖拽区无动作）。**主窗蓝色焦点边框（0.5.5 实测第三条）**：
   Win11 主窗获焦时 DWM 会重画系统强调色 1px 焦点边框——MSDN 明示 app「负责按状态变化（如窗口
   激活）改边框色」，故**创建时设一次不够**，必须在**每次激活重申** `DWMWA_BORDER_COLOR=DWMWA_COLOR_NONE`
   （= `0xFFFF_FFFE`；`DWMWA_COLOR_DEFAULT`=`0xFFFF_FFFF` 反而恢复强调色，勿用）。由 `lib.rs` 的
@@ -496,7 +506,8 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   固定 = 从剪贴板历史**移动**进常用词）+ 历史 n-gram 候选
   （`ngram_candidates` 纯函数：2–6 字片段出现 ≥3 次、极大片段、含 CJK，
   人工确认才入库）。窗口生命周期归 `windowing::ensure_picker_window`（隐藏 / 重建，
-  绝不销毁）。
+  绝不销毁；每次 ensure 经 `harden_picker_window` 顺带关 WebView2 浏览器级
+  快捷键，Ctrl+F 走渲染层自建搜索、不弹 WebView 查找栏）。
 - `src/config.rs` - 配置存储（`voice-key-config.json`）。ASR 段含
   `micKeepAlive`（麦克风保温，默认开）等录音行为开关与 `hotwords` 自定义热词表
   （100 条 × 64 字，设计 3.2；双通道 = ASR 指令提示 + 精炼 prompt 纠正段）；

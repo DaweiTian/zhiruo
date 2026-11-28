@@ -9,7 +9,9 @@
  * - 条目尾部动作按钮（hover / 选中时显现）：剪贴板条目「固定」（**移动**
  *   进常用词）+「删除」，常用词条目「删除」（= 取消固定，不回填剪贴板）；
  * - ←/→ 切换页签，↑/↓ + Enter 键盘速选，Delete 删除选中项，Esc 收起
- *   （点外 / 再按侧键收起走 `mouse.rs` 钩子）；
+ *   （点外 / 再按侧键收起走 `mouse.rs` 钩子）；Ctrl+F / 搜索按钮开自建搜索
+ *   （过滤当前页签；WebView 自带查找栏已由 `windowing::
+ *   disable_webview_browser_shortcuts` 禁用，页面层按键守卫再兜一道）；
  * - 落点：X1 默认「常用词」页签、X2 默认「剪贴板」页签（`focus` 来自 Rust），
  *   决定初始页签（目标页签为空且另一页签有货时退过去）；`both` = 默认
  *   剪贴板页签；
@@ -38,7 +40,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { toast } from 'sonner'
-import { Clipboard, Pin, PinOff, Trash2, type LucideIcon } from 'lucide-react'
+import { Clipboard, Pin, PinOff, Search, Trash2, X, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { MAX_SNIPPET_LENGTH } from '@/shared/llm-config'
 import type { PickerClipboardEntry, PickerUpdatePayload } from '@/lib/tauri-api'
@@ -116,6 +118,22 @@ function tabForFocus(focus: PickerFocus, snippetsLen: number, clipboardLen: numb
   return want
 }
 
+/**
+ * WebView/浏览器级快捷键（打印、刷新、查看源码、开发者工具、缩放）。
+ * Windows 侧 Rust 已禁用，这里兜其他平台并双保险——面板里绝不能弹出
+ * 浏览器 UI。编辑键（Ctrl+X/C/V/A/Z）不在名单里，照常放行。
+ */
+function isBrowserShortcut(event: KeyboardEvent): boolean {
+  const key = event.key
+  if (key === 'F3' || key === 'F5' || key === 'F12') return true
+  const mod = event.ctrlKey || event.metaKey
+  if (!mod) return false
+  const k = key.toLowerCase()
+  if (event.shiftKey && ['i', 'j', 'c'].includes(k)) return true
+  // 注意不拦 Ctrl+U（macOS 文本框 kill-line 习惯）；查看源码不是 WebView2 功能。
+  return ['p', 'r', '+', '-', '='].includes(k)
+}
+
 export function Picker() {
   const { t } = useTranslation()
   const [snippets, setSnippets] = useState<string[]>([])
@@ -135,8 +153,16 @@ export function Picker() {
   // 相对时间标签的基准时刻：只在数据到达时取一次（事件回调里取当前时间，
   // 渲染期保持纯函数——react 纯度规则禁止渲染中调 Date.now）。
   const [now, setNow] = useState(0)
+  // 自建搜索（WebView 查找栏禁用后的唯一搜索入口）：过滤当前页签条目。
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
+  // 最近一次已处理的打开代际：在事件回调里对比出「面板重新打开」，顺手清掉
+  // 上次的搜索（同代内的删除 / 固定更新不重置；放事件回调而不是 effect——
+  // effect 里同步 setState 是级联渲染）。
+  const lastGenRef = useRef<number | null>(null)
 
   const applyPayload = useCallback((payload: PickerUpdatePayload) => {
     const nextSnippets = Array.isArray(payload.snippets) ? payload.snippets : []
@@ -152,7 +178,14 @@ export function Picker() {
       setTabDir(focus === 'snippets' ? 'fwd' : 'back')
     }
     const gen = payload.gen
-    if (typeof gen === 'number') setOpenGen((prev) => (prev === gen ? prev : gen))
+    if (typeof gen === 'number') {
+      setOpenGen((prev) => (prev === gen ? prev : gen))
+      if (lastGenRef.current !== gen) {
+        lastGenRef.current = gen
+        setSearchOpen(false)
+        setQuery('')
+      }
+    }
   }, [])
 
   useEffect(() => {
@@ -223,8 +256,15 @@ export function Picker() {
   )
 
   const items = activeTab === 'clipboard' ? clipboardItems : snippetItems
+  // 搜索过滤：大小写不敏感子串匹配（图片条目以「图片」标签参与匹配）。
+  const queryKey = query.trim().toLowerCase()
+  const visibleItems = useMemo(() => {
+    if (!queryKey) return items
+    return items.filter((item) => item.text.toLowerCase().includes(queryKey))
+  }, [items, queryKey])
   // 用户手动移动（touchedIndex）后以手动值为准；列表收缩时夹取防越界。
-  const selectedIndex = items.length === 0 ? 0 : Math.min(touchedIndex ?? 0, items.length - 1)
+  const selectedIndex =
+    visibleItems.length === 0 ? 0 : Math.min(touchedIndex ?? 0, visibleItems.length - 1)
 
   const switchTab = useCallback(
     (tab: PickerTab) => {
@@ -284,6 +324,29 @@ export function Picker() {
   const close = useCallback(() => {
     void window.electronAPI.closePickerPanel().catch(() => {})
   }, [])
+
+  // 自建搜索开关：按钮 = 开/关（关时清词）；Ctrl+F = 开并聚焦（已开则全选
+  // 旧词，方便连续查词）。
+  const openSearch = useCallback(() => {
+    setSearchOpen(true)
+  }, [])
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false)
+    setQuery('')
+    setTouchedIndex(null)
+  }, [])
+  const toggleSearch = useCallback(() => {
+    if (searchOpen) closeSearch()
+    else openSearch()
+  }, [searchOpen, closeSearch, openSearch])
+
+  // 搜索行打开后聚焦输入框（开关从关到开触发；已开时的 Ctrl+F 在按键处
+  // 直接聚焦 + 全选，effect 不重跑）。
+  useEffect(() => {
+    if (!searchOpen) return
+    searchInputRef.current?.focus()
+    searchInputRef.current?.select()
+  }, [searchOpen])
 
   // 面板宽度拖拽（右缘把手）：拖动中实时调宽（只调形不落盘），松手把最终
   // 宽度持久化到 `picker.panelWidth`（Rust 夹取 240–720，返回生效值）。
@@ -345,36 +408,68 @@ export function Picker() {
     [t],
   )
 
-  // 键盘速选：←/→ 切换页签，↑/↓ 移动，Enter 注入，Delete 删除选中项，
-  // Esc 收起，Home/End 跳首尾。
+  // 键盘速选：Ctrl+F 开/聚焦自建搜索，←/→ 切换页签，↑/↓ 移动，Enter 注入，
+  // Delete 删除选中项，Esc（搜索框内先清词再收搜索，否则收面板），Home/End
+  // 跳首尾。浏览器级快捷键（Ctrl+P 打印、F5 刷新、F12 等）一律吞掉——
+  // Windows 侧 Rust 已禁用，这里兜其他平台并双保险。搜索框内 ←/→、Delete、
+  // Home/End 让位给文本编辑；↑/↓、Enter 仍驱动列表（命令面板手感）。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey
+      if (mod && !event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (searchOpen) {
+          searchInputRef.current?.focus()
+          searchInputRef.current?.select()
+        } else {
+          openSearch()
+        }
+        return
+      }
+      if (isBrowserShortcut(event)) {
+        event.preventDefault()
+        return
+      }
+      const inSearch = event.target instanceof HTMLInputElement
       if (event.key === 'Escape') {
         event.preventDefault()
+        if (inSearch) {
+          if (query) {
+            setQuery('')
+            setTouchedIndex(null)
+          } else {
+            closeSearch()
+          }
+          return
+        }
         close()
         return
       }
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        if (inSearch) return
         event.preventDefault()
         switchTab(activeTab === 'clipboard' ? 'snippets' : 'clipboard')
         return
       }
-      if (items.length === 0) return
+      if (visibleItems.length === 0) return
       if (event.key === 'ArrowDown') {
         event.preventDefault()
-        setTouchedIndex(Math.min(selectedIndex + 1, items.length - 1))
+        setTouchedIndex(Math.min(selectedIndex + 1, visibleItems.length - 1))
       } else if (event.key === 'ArrowUp') {
         event.preventDefault()
         setTouchedIndex(Math.max(selectedIndex - 1, 0))
       } else if (event.key === 'Home') {
+        if (inSearch) return
         event.preventDefault()
         setTouchedIndex(0)
       } else if (event.key === 'End') {
+        if (inSearch) return
         event.preventDefault()
-        setTouchedIndex(items.length - 1)
+        setTouchedIndex(visibleItems.length - 1)
       } else if (event.key === 'Enter') {
         event.preventDefault()
-        const item = items[Math.min(selectedIndex, items.length - 1)]
+        const item = visibleItems[Math.min(selectedIndex, visibleItems.length - 1)]
         // Shift+Enter：双载荷条目「以图片插入」的键盘等价（缩略图点击）。
         if (event.shiftKey && item?.isBoth && item.imageKey) {
           insertImage(item)
@@ -382,13 +477,27 @@ export function Picker() {
           insert(item)
         }
       } else if (event.key === 'Delete') {
+        if (inSearch) return
         event.preventDefault()
-        remove(items[Math.min(selectedIndex, items.length - 1)])
+        remove(visibleItems[Math.min(selectedIndex, visibleItems.length - 1)])
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [items, selectedIndex, insert, insertImage, remove, close, switchTab, activeTab])
+  }, [
+    visibleItems,
+    selectedIndex,
+    insert,
+    insertImage,
+    remove,
+    close,
+    switchTab,
+    activeTab,
+    searchOpen,
+    query,
+    openSearch,
+    closeSearch,
+  ])
 
   // 选中项滚进可视区（单页签一个滚动容器）。
   useEffect(() => {
@@ -396,7 +505,7 @@ export function Picker() {
     if (!container) return
     const selected = container.querySelector<HTMLElement>('[data-selected="true"]')
     selected?.scrollIntoView({ block: 'nearest' })
-  }, [selectedIndex, items.length, activeTab])
+  }, [selectedIndex, visibleItems.length, activeTab])
 
   return (
     <div
@@ -427,7 +536,8 @@ export function Picker() {
         className="absolute inset-2 flex flex-col overflow-hidden rounded-xl bg-popover/95 text-popover-foreground shadow-xl ring-1 ring-border backdrop-blur-md"
         onClick={(event) => event.stopPropagation()}
       >
-        {/* 页签栏：段控样式，滑块跟随切换；条目数进角标（不再占列表区标题行）。 */}
+        {/* 页签栏：段控样式，滑块跟随切换；条目数进角标（不再占列表区标题行）。
+            右侧搜索按钮开/关自建搜索行。 */}
         <div className="flex items-center gap-2 px-2.5 pb-1.5 pt-2.5">
           <div className="relative flex flex-1 rounded-lg bg-muted/60 p-1">
             <span
@@ -453,7 +563,59 @@ export function Picker() {
               onClick={() => switchTab('snippets')}
             />
           </div>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t('picker.search')}
+            title={t('picker.search')}
+            aria-pressed={searchOpen}
+            onClick={toggleSearch}
+            className={cn(
+              'grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors duration-150',
+              searchOpen
+                ? 'bg-primary/15 text-primary'
+                : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
         </div>
+        {/* 自建搜索行：过滤当前页签。绝不用 WebView 查找栏（Ctrl+F 已被
+            宿主层与本页按键守卫拦下，转进这里）。 */}
+        {searchOpen && (
+          <div className="picker-search-in px-2.5 pb-1.5">
+            <div className="flex items-center gap-1.5 rounded-lg bg-muted/50 px-2 py-1.5 ring-1 ring-border/50 transition-shadow focus-within:ring-primary/40">
+              <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" aria-hidden />
+              <input
+                ref={searchInputRef}
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value)
+                  setTouchedIndex(null)
+                }}
+                placeholder={t('picker.searchPlaceholder')}
+                aria-label={t('picker.search')}
+                className="min-w-0 flex-1 bg-transparent text-[11px] text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={t('picker.searchClear')}
+                  title={t('picker.searchClear')}
+                  className="rounded p-0.5 text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+                  onClick={() => {
+                    setQuery('')
+                    setTouchedIndex(null)
+                    searchInputRef.current?.focus()
+                  }}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {/* 内容区：key = 页签；滑入 + 条目错峰仅在手动切页签（data-anim）时播。 */}
         <div
           key={activeTab}
@@ -462,16 +624,20 @@ export function Picker() {
           data-anim={tabAnim ? 'on' : 'off'}
           className="picker-tab-in flex-1 overflow-y-auto px-2 py-1.5"
         >
-          {items.length === 0 ? (
+          {visibleItems.length === 0 ? (
             <EmptyState
-              icon={activeTab === 'clipboard' ? Clipboard : Pin}
+              icon={queryKey ? Search : activeTab === 'clipboard' ? Clipboard : Pin}
               text={
-                activeTab === 'clipboard' ? t('picker.emptyClipboard') : t('picker.emptySnippets')
+                queryKey
+                  ? t('picker.searchNoResults', { q: query.trim() })
+                  : activeTab === 'clipboard'
+                    ? t('picker.emptyClipboard')
+                    : t('picker.emptySnippets')
               }
             />
           ) : (
             <div className="space-y-0.5">
-              {items.map((item, index) => (
+              {visibleItems.map((item, index) => (
                 <ItemRow
                   key={item.key}
                   item={item}

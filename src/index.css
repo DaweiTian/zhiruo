@@ -1165,10 +1165,27 @@ html.dark .vk-seg-plate {
   }
 }
 
+/* 搜索行展开：用户主动打开（按钮 / Ctrl+F）才挂载，允许从透明起播。
+   窗口 show 的闪帧禁忌只约束「随弹出自动挂载」的元素，这里不受限。 */
+.picker-search-in {
+  animation: picker-search-in 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+@keyframes picker-search-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .picker-tab-in[data-anim='on'][data-dir='fwd'],
   .picker-tab-in[data-anim='on'][data-dir='back'],
-  .picker-tab-in[data-anim='on'] .picker-item-in {
+  .picker-tab-in[data-anim='on'] .picker-item-in,
+  .picker-search-in {
     animation: none;
   }
   .picker-tab-pill {

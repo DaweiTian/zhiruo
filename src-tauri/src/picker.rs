@@ -196,6 +196,18 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
 
     let payload = picker_payload(focus, gen);
     crate::events::picker_update(app, &payload);
+    // 页面可能正在冷启动重载（本路径的 Reload / WebView2 渲染进程空闲回收
+    // 后的重建——闲置几分钟按侧键必踩）：首发会被重置中的页面吞掉，面板
+    // 表现为「闪一下就空」。延迟补发一次，仅当代际仍匹配（用户已收起 / 已
+    // 重开的新会话不追打）。
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        if current_generation() == gen {
+            let payload = current_payload(Some(focus));
+            crate::events::picker_update(&app2, &payload);
+        }
+    });
 }
 
 /// 落位 + 硬化 + show（open 的公共尾段；销毁竞态重试路径复用同一套动作）。
@@ -403,20 +415,43 @@ pub(crate) fn restore_foreground_hwnd(hwnd: isize) {
     if hwnd == 0 {
         return;
     }
-    use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
-    // Alt 敲击是 SetForegroundWindow 的经典前置：解锁前台切换限制
-    // （系统只让「收到最后输入的进程」抢前台，我们吞了侧键事件，不敲
-    // 这一下还焦经常静默失败）。
-    tap_alt();
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+    };
     unsafe {
+        let target_thread = GetWindowThreadProcessId(hwnd as _, std::ptr::null_mut());
+        let our_thread = GetCurrentThreadId();
+        // `AttachThreadInput` 把本线程输入队列挂到目标线程上，解锁
+        // `SetForegroundWindow` 的前台切换限制（系统只让「收到最后输入的
+        // 进程」抢前台，我们吞了侧键事件，不挂队列还焦经常静默失败）——
+        // 比敲 Alt 干净：不产生任何按键事件，目标应用收不到 Alt（0.19.7：
+        // 金山文档实测会把 Alt 当快捷键前缀吃掉，菜单栏被激活）。
+        let attached = target_thread != 0
+            && target_thread != our_thread
+            && AttachThreadInput(our_thread, target_thread, 1) != 0;
         SetForegroundWindow(hwnd as _);
+        if attached {
+            AttachThreadInput(our_thread, target_thread, 0);
+        }
+        // 极少数情况挂队列也换不动前台（目标线程输入队列被独占等）：保底
+        // 敲一次 Alt 再试，宁可让前台应用收到一次 Alt 也不能让插入的
+        // Ctrl/V 打进面板自己。留痕便于诊断触发频率。
+        if GetForegroundWindow() as isize != hwnd {
+            log::debug!("picker: AttachThreadInput did not yield foreground; falling back to Alt tap");
+            tap_alt();
+            SetForegroundWindow(hwnd as _);
+        }
     }
 }
 
 #[cfg(not(windows))]
 pub(crate) fn restore_foreground_hwnd(_hwnd: isize) {}
 
-/// 敲一下 Alt（按下+抬起）：只用于解锁前台切换，不产生可见副作用。
+/// 敲一下 Alt（按下+抬起）：`restore_foreground_hwnd` 的**保底**路径，
+/// 只在 [`AttachThreadInput`] 挂队列换不动前台时才用。解锁前台切换很可靠，
+/// 但 Alt 会被当时的前台应用收到（金山文档会当快捷键前缀激活菜单栏），
+/// 所以主路径绝不用它。
 #[cfg(windows)]
 fn tap_alt() {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};

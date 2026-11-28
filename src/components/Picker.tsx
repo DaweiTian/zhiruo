@@ -197,12 +197,19 @@ export function Picker() {
 
     const unsub = window.electronAPI.onPickerUpdate(applyPayload)
     // `picker-update` 可能先于本监听器到达（面板首开竞态）：拉一份兜底。
-    void window.electronAPI
-      .getPickerData()
-      .then(applyPayload)
-      .catch(() => {
-        /* 面板数据不可用时保持空列表 */
-      })
+    // WebView2 渲染进程空闲回收后冷启动时 IPC 通道可能尚未就绪，失败重试
+    // 几拍——否则面板永远空列表（「闪一下就起不来」的数据面根因）。
+    const fetchData = (attempt: number) => {
+      void window.electronAPI
+        .getPickerData()
+        .then(applyPayload)
+        .catch(() => {
+          if (attempt < 4) {
+            window.setTimeout(() => fetchData(attempt + 1), 250)
+          }
+        })
+    }
+    fetchData(0)
     return () => {
       unsub()
       window.removeEventListener('contextmenu', preventContextMenu)

@@ -508,14 +508,18 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   不进日志、不上传。save 后清孤儿图片文件。
 - `src/picker.rs` - 快速插入面板编排（鼠标侧键 X1/X2 唤出，label `picker`）：
   开关语义 toggle、贴指针弹出（`OverlayFrame` 工作区夹取，约 320×380）、`picker-update`
-  事件下发常用词 + 最近剪贴板（挂载拉 `get_picker_data` 兜底首开竞态）；落点
+  事件下发常用词 + 最近剪贴板（show 后**延迟补发一次**——WebView2 渲染进程
+  空闲回收后冷启动重载会吞首发；挂载拉 `get_picker_data` 兜底首开竞态，
+  IPC 未就绪时重试）；落点
   `snippets | clipboard | both | hub`（X1/X2 各自配置；`hub` 不开本面板，
   `mouse.rs` 路由到选区 hub）。**面板宽度可调**：渲染层拖右缘把手走
   `set_picker_width`（`resize_picker_width` 夹取 240–720 且不顶出工作区右缘，
   `persist` 落盘 `picker.panelWidth`），打开一律按持久化宽度 `set_size` 再定位
   ——用户设置的大小跨开合/重启一直有效；高度固定 380。**键盘导航需要输入焦点**
   （与 hub 的 non-focusable 相反）——插入前 `restore_foreground_if` 把焦点还给
-  先前应用（Alt 敲击解锁 + `SetForegroundWindow`），否则 Ctrl/V 会打进面板自己；
+  先前应用（`AttachThreadInput` 挂输入队列解锁前台切换限制 + `SetForegroundWindow`
+  ——不产生按键；挂不动时才保底敲 Alt，Alt 会被前台应用吃到、金山文档会当
+  快捷键前缀），否则 Ctrl/V 会打进面板自己；
   开/关 + 前台快照 + 落点由一把小锁（`PickerSession`）+ **代际守卫**罩住，
   插入延迟期间的「点外收起→侧键重开」不会被陈旧收尾误伤。启动时独立线程
   **预创建**面板窗口（隐藏），首次侧键按下不会被 WebView 创建堵住串行

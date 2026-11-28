@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.19.5](https://github.com/DaweiTian/zhiruo/compare/v0.19.4...v0.19.5) (2026-11-28)
+
+主窗固定尺寸、剪贴板弹窗自建搜索、首页统计升级与后台降耗。
+
+### Features
+
+- **stats:** 派生指标 + 活跃日历 + 徽章扩充——语速/平均每次/周环比/最活跃星期 ([261793b](https://github.com/DaweiTian/zhiruo/commit/261793bfa50f94332bd9e363b85c8052ec22ed71))
+- **ux:** 主窗固定尺寸 + 剪贴板弹窗自建搜索——禁 WebView 浏览器快捷键 ([ac22392](https://github.com/DaweiTian/zhiruo/commit/ac22392baea695c09351c28d88df3494194ba69f))
+
+### Performance
+
+- **idle:** 闲置后台开销——鼠标泵阻塞化（闲置零唤醒、钩子回调即到即处理）+ picker/hub 闲置 30 分钟销毁隐藏 WebView 回收内存 ([c8e6833](https://github.com/DaweiTian/zhiruo/commit/c8e68337679ddf457dd61e129a4f3adf54e62423))
+
+### Bug Fixes
+
+- 五轮审查修复——销毁竞态、同步屏障、IME 组词与统计边界 ([84c8f7f](https://github.com/DaweiTian/zhiruo/commit/84c8f7f9748466ba76c1f5a0b602c6f0b1bdecb4))
+
 ## [0.19.4](https://github.com/DaweiTian/zhiruo/compare/v0.19.3...v0.19.4) (2026-11-26)
 
 修复上屏丢字（丢最后一个字）——根因是击键被吞，不是文本出错。

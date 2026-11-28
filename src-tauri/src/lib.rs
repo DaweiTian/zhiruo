@@ -187,6 +187,11 @@ pub fn run() {
             // missing here is covered by the per-show re-application in
             // `overlay_show` / `windowing::ensure_main_window`.
             windowing::harden_app_windows(app.handle());
+            // 面板 WebView 保活泵：隐藏的 picker/hub 每 2 分钟被空 eval「碰」
+            // 一下，挡住 WebView2 渲染进程的系统空闲回收（下次 show 页面冷启
+            // 动会吞掉 picker-update，面板闪现即空）。面板 WebView 自 0.19.8
+            // 起不再空闲销毁，保活让它们始终是热的。
+            windowing::start_panel_keepalive(app.handle());
             // Startup visibility of the main window. `tauri.conf.json` creates
             // it **hidden** (`"visible": false`) so an autostart launch can
             // stay completely silent - the window is never shown at all, so

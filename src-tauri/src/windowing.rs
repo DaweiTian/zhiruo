@@ -109,12 +109,14 @@ pub const BACKGROUND_WINDOW_LABEL: &str = "background";
 /// beyond that, so the destroy can never drop a pending save.
 pub const MAIN_DESTROY_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
-/// 面板（picker / hub）WebView 的空闲销毁延迟：仿主窗生命周期回收隐藏窗的
-/// WebView2 内存。计时锚点是「最后一次 `ensure_*` 交出面板」——面板可见期间
-/// 到点自动补挂（可见性未知也补挂，绝不冒进销毁），重新获取面板会推进代际让
-/// 旧定时器失效，所以常用面板永远不会被拆掉，而闲置面板会在延迟后销毁、下次
-/// 侧键/右键再走 `build_*` 重建（首次弹出多几百 ms 冷启动，产品取舍如此）。
-pub const PANEL_DESTROY_DELAY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// 面板（picker / hub）WebView 的保活间隔：隐藏面板每到这个间隔被空 eval
+/// 「碰」一下。**0.19.8 起面板 WebView 不再空闲销毁**——面板窗口小、页面简单，
+/// 常驻渲染进程约 30–50MB/个，省这点内存换来的却是销毁撞上 show 的冷启动竞态
+/// （闪现即消失）。但隐藏的 WebView2 渲染进程仍会被**系统**空闲回收（几分钟，
+/// 运行时自适应、无公开固定值），下次 show 页面冷启动重载、首发 `picker-update`
+/// 被吞。定期 eval 让 renderer 保持活跃；即使已被回收，eval 也会触发重载，
+/// 让页面在用户按侧键之前就 ready。
+pub const PANEL_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 
 /// Generation counter for the delayed-destroy timer. Every
 /// [`schedule_main_window_destroy`] records the generation its timer must still
@@ -123,11 +125,27 @@ pub const PANEL_DESTROY_DELAY: std::time::Duration = std::time::Duration::from_s
 /// safe: the old timer can never destroy the freshly reopened window.
 static DESTROY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// picker 延迟销毁代际（[`schedule_delayed_destroy`] 同一纪律）。
-static PICKER_DESTROY_GENERATION: AtomicU64 = AtomicU64::new(0);
-
-/// hub 延迟销毁代际（[`schedule_delayed_destroy`] 同一纪律）。
-static HUB_DESTROY_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// 面板 WebView 保活泵：每 [`PANEL_KEEPALIVE_INTERVAL`] 对**隐藏**的
+/// picker / hub 窗口发一次空 `eval`（可见面板不打扰——正在用，本来就活跃）。
+/// 启动时 [`lib.rs`] 起一次，进程生命周期常驻；面板窗口尚未创建时跳过。
+pub fn start_panel_keepalive<R: tauri::Runtime>(app: &AppHandle<R>) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(PANEL_KEEPALIVE_INTERVAL).await;
+            for label in [PICKER_WINDOW_LABEL, HUB_WINDOW_LABEL] {
+                let Some(window) = handle.get_webview_window(label) else {
+                    continue;
+                };
+                if !window.is_visible().unwrap_or(true) {
+                    // 空 eval：renderer 活着=零成本心跳；已被系统回收=触发
+                    // 重载，让页面趁隐藏期把冷启动走完。
+                    let _ = window.eval("void 0");
+                }
+            }
+        }
+    });
+}
 
 /// Serializes main-window (re)creation so two overlapping opens can never
 /// create two windows with the same label.
@@ -1252,8 +1270,6 @@ pub fn ensure_hub_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Webvie
     let _guard = HUB_CREATION_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // 先作废旧定时器再取窗（`ensure_picker_window` 同纪律）。
-    HUB_DESTROY_GENERATION.fetch_add(1, Ordering::SeqCst);
     let window = if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
         harden_overlay_window(&window);
         window
@@ -1270,15 +1286,10 @@ pub fn ensure_hub_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Webvie
             }
         }
     };
-    // 交出即挂空闲销毁（新代际使旧定时器失效 = 顺带取消）：同 picker 的
-    // [`ensure_picker_window`] 纪律，常用面板每代被新定时器顶掉、闲置才拆。
-    schedule_delayed_destroy(
-        app,
-        HUB_WINDOW_LABEL,
-        PANEL_DESTROY_DELAY,
-        &HUB_DESTROY_GENERATION,
-        crate::hub::is_open,
-    );
+    // 0.19.8 起面板 WebView **不再空闲销毁**：面板窗口小（260×260 / 320×380）、
+    // 页面简单，常驻渲染进程约 30–50MB/个——省这点内存换来的却是重建冷启动
+    // 竞态（destroy 撞上 show = 面板闪现即消失）。隐藏期的系统回收由
+    // [`start_panel_keepalive`] 的定期 eval 兜住。
     Some(window)
 }
 
@@ -1338,9 +1349,6 @@ pub fn ensure_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
     let _guard = PICKER_CREATION_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // 先作废旧定时器再取窗（对齐 `ensure_main_window` 的 cancel-first 纪律）：
-    // 到点的销毁闭包一旦看到新代际就会退让，交出的句柄不会被旧定时器误杀。
-    PICKER_DESTROY_GENERATION.fetch_add(1, Ordering::SeqCst);
     let window = if let Some(window) = app.get_webview_window(PICKER_WINDOW_LABEL) {
         harden_picker_window(&window);
         window
@@ -1355,16 +1363,10 @@ pub fn ensure_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
             }
         }
     };
-    // 交出即挂空闲销毁（新代际使旧定时器失效 = 顺带取消）：面板常用时每代
-    // 都被新定时器顶掉，闲置 [`PANEL_DESTROY_DELAY`] 才真的拆，下次再重建。
-    // `busy` = 面板会话仍开（show 在途）时销毁闭包退让补挂。
-    schedule_delayed_destroy(
-        app,
-        PICKER_WINDOW_LABEL,
-        PANEL_DESTROY_DELAY,
-        &PICKER_DESTROY_GENERATION,
-        crate::picker::is_open,
-    );
+    // 0.19.8 起面板 WebView **不再空闲销毁**（同 [`ensure_hub_window`]）：面板
+    // 常驻渲染进程约 30–50MB，省这点内存换来的却是销毁撞上 show 的冷启动竞态
+    // （闪现即消失）。隐藏期 WebView2 系统回收由 [`start_panel_keepalive`] 的
+    // 定期 eval 兜住——页面始终是热的，show 出来就有内容。
     Some(window)
 }
 

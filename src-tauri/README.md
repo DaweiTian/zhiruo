@@ -67,12 +67,13 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   1100×720、`resizable:false` + `maximizable:false`（`tauri.conf.json` 与
   `build_main_window` 同步）——可调/最大化的窗口只会把居中布局拉散、只剩中间
   一块内容；标题栏也因此只留最小化/关闭（无最大化按钮、双击拖拽区无动作）。
-  **隐藏 WebView 空闲回收**：`schedule_delayed_destroy`（代际 + 可见性双检，
-  `schedule_main_window_destroy` 与 picker/hub 共用）——主窗隐藏 5 分钟
-  （`MAIN_DESTROY_DELAY`）销毁 WebView，picker/hub 交出面板时挂 `PANEL_DESTROY_DELAY`
-  （30 分钟）闲置销毁（常用面板每代被新定时器顶掉、可见/占用期间到点自动
-  **补挂**再等一轮），
-  销毁后走各自 `build_*` 重建，省下隐藏 WebView2 的常驻内存。**主窗蓝色焦点边框（0.5.5 实测第三条）**：
+  **隐藏 WebView 空闲回收**：`schedule_delayed_destroy`（代际 + 可见性双检）
+  ——主窗隐藏 5 分钟（`MAIN_DESTROY_DELAY`）销毁 WebView、下次打开重建。**面板
+  （picker/hub）自 0.19.8 起不空闲销毁**：面板窗口小（260×260 / 320×380）、
+  页面简单，常驻渲染进程约 30–50MB/个，省这点内存换来的却是销毁撞上 show 的
+  冷启动竞态（闪现即消失）；隐藏期 WebView2 **系统**回收由
+  `start_panel_keepalive` 的 2 分钟空 eval 兜住（`PANEL_KEEPALIVE_INTERVAL`），
+  面板始终是热的。**主窗蓝色焦点边框（0.5.5 实测第三条）**：
   Win11 主窗获焦时 DWM 会重画系统强调色 1px 焦点边框——MSDN 明示 app「负责按状态变化（如窗口
   激活）改边框色」，故**创建时设一次不够**，必须在**每次激活重申** `DWMWA_BORDER_COLOR=DWMWA_COLOR_NONE`
   （= `0xFFFF_FFFE`；`DWMWA_COLOR_DEFAULT`=`0xFFFF_FFFF` 反而恢复强调色，勿用）。由 `lib.rs` 的
@@ -483,9 +484,8 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   会交错 place/show、环心互相覆盖），每次打开发代际，捕获迟到结果、动作迟到
   结果与「已替换」延迟收起都带代际条件，连按侧键的收起 → 重开不被陈旧收尾误伤；
   启动时独立线程**预创建** hub 窗口（同 picker）。窗口生命周期归
-  `windowing::ensure_hub_window`（隐藏 / 重建；闲置 `PANEL_DESTROY_DELAY`
-  （30 分钟）后延迟销毁 WebView 回收内存，下次打开重建——与 picker 同纪律，
-  交出即挂新代际定时器、可见期间到点自动放弃）。
+  `windowing::ensure_hub_window`（隐藏 / 重建；**自 0.19.8 起不空闲销毁**——
+  面板 WebView 常驻、`start_panel_keepalive` 保活，见 windowing 条目）。
   收起 = 渲染层背景点击 / 右键、结果卡片关闭按钮、替换成功延时收起、Windows
   `mouse.rs` 点外收起（`is_open` 供其门禁）。
 - `src/clipboard.rs` - 最近剪贴板环形缓冲（快速插入面板的自建剪贴板历史，
@@ -528,7 +528,8 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   固定 = 从剪贴板历史**移动**进常用词）+ 历史 n-gram 候选
   （`ngram_candidates` 纯函数：2–6 字片段出现 ≥3 次、极大片段、含 CJK，
   人工确认才入库）。窗口生命周期归 `windowing::ensure_picker_window`（隐藏 / 重建；
-  闲置 `PANEL_DESTROY_DELAY`（30 分钟）后延迟销毁 WebView 回收内存、下次侧键重建；
+  **自 0.19.8 起不空闲销毁**——面板 WebView 常驻、`start_panel_keepalive` 保活，
+  见 windowing 条目）；
   每次 ensure 经 `harden_picker_window` 顺带关 WebView2 浏览器级
   快捷键，Ctrl+F 走渲染层自建搜索、不弹 WebView 查找栏）。
 - `src/config.rs` - 配置存储（`voice-key-config.json`）。ASR 段含

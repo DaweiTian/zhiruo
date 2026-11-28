@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { VoiceWave } from '@/components/VoiceWave'
 import { HotkeyKeys } from '@/components/HotkeyKeys'
 import StatsOverview from '@/components/StatsOverview'
+import ActivityCalendar from '@/components/ActivityCalendar'
 import HourHeatmap from '@/components/HourHeatmap'
 import BadgeGrid from '@/components/BadgeGrid'
 import {
@@ -74,7 +75,17 @@ function SectionLabel({ children }: { children: ReactNode }) {
   )
 }
 
-function MiniStat({ icon, value, label }: { icon: ReactNode; value: string; label: string }) {
+function MiniStat({
+  icon,
+  value,
+  label,
+  sub,
+}: {
+  icon: ReactNode
+  value: string
+  label: string
+  sub?: ReactNode
+}) {
   return (
     <div className="flex flex-col justify-center gap-1.5 bg-card px-5 py-4">
       <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
@@ -84,6 +95,7 @@ function MiniStat({ icon, value, label }: { icon: ReactNode; value: string; labe
       <div className="tnum font-display text-[19px] font-semibold tracking-tight text-foreground">
         {value}
       </div>
+      {sub ? <div className="text-[10px] text-muted-foreground">{sub}</div> : null}
     </div>
   )
 }
@@ -282,6 +294,17 @@ export default function HomePage() {
                 icon={<TrendingUp className="h-3 w-3" />}
                 value={formatNumber(stats.recentCharacters)}
                 label={t('home.recent7')}
+                sub={
+                  stats.recentDeltaPercent === null
+                    ? undefined
+                    : stats.recentDeltaPercent > 0
+                      ? t('home.stats.weekDelta.up', { percent: stats.recentDeltaPercent })
+                      : stats.recentDeltaPercent < 0
+                        ? t('home.stats.weekDelta.down', {
+                            percent: Math.abs(stats.recentDeltaPercent),
+                          })
+                        : t('home.stats.weekDelta.flat')
+                }
               />
             </div>
           </div>
@@ -296,16 +319,19 @@ export default function HomePage() {
         </div>
       </div>
 
-      {/* 活跃时段 + 成就（听写战绩，功能方案设计 4.1） */}
+      {/* 活跃日历 + 活跃时段 + 成就（听写战绩，功能方案设计 4.1） */}
       <div className="vk-rise mt-7" style={{ animationDelay: '175ms' }}>
-        <HourHeatmap hourly={stats.hourly} />
+        <ActivityCalendar dailyCharacters={stats.dailyCharacters} />
       </div>
       <div className="vk-rise mt-7" style={{ animationDelay: '210ms' }}>
+        <HourHeatmap hourly={stats.hourly} />
+      </div>
+      <div className="vk-rise mt-7" style={{ animationDelay: '245ms' }}>
         <BadgeGrid badges={badges} />
       </div>
 
       {/* 趋势 */}
-      <div className="vk-rise mt-7 pb-2" style={{ animationDelay: '245ms' }}>
+      <div className="vk-rise mt-7 pb-2" style={{ animationDelay: '280ms' }}>
         <LazyInteractiveCharts historyItems={historyItems} loading={loading} />
       </div>
     </div>

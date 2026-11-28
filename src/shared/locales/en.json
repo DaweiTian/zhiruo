@@ -50,6 +50,7 @@
     "section": {
       "today": "Today",
       "total": "All time",
+      "calendar": "Activity calendar",
       "activity": "Active hours",
       "badges": "Achievements"
     },
@@ -78,7 +79,23 @@
       "streakDays": "Current streak",
       "streakDaysHint": "Keep the streak alive",
       "longestStreak": "Longest streak",
-      "longestStreakHint": "Personal best"
+      "longestStreakHint": "Personal best",
+      "charsPerMinute": "Speaking rate",
+      "rateUnit": "chars/min",
+      "todayRate": "Today {{value}} chars/min",
+      "avgSession": "Per session",
+      "avgSessionDuration": "~{{value}} per dictation",
+      "mostActiveWeekday": "Top weekday",
+      "workdayShare": "Weekdays {{percent}}%",
+      "weekDelta": {
+        "up": "WoW ↑{{percent}}%",
+        "down": "WoW ↓{{percent}}%",
+        "flat": "WoW flat"
+      }
+    },
+    "calendar": {
+      "legendLess": "Less",
+      "legendMore": "More"
     },
     "heatmap": {
       "mostActive": "Most active {{range}} · {{value}} chars",
@@ -90,10 +107,16 @@
       "chars-1k": "1K characters",
       "chars-10k": "10K characters",
       "chars-100k": "100K characters",
+      "chars-1m": "1M characters",
+      "day-1k": "1,000 chars in a day",
+      "day-5k": "5,000 chars in a day",
       "streak-7": "7-day streak",
       "streak-30": "30-day streak",
-      "day-1k": "1,000 chars in a day",
-      "audio-1h": "1 hour of audio"
+      "streak-100": "100-day streak",
+      "audio-1h": "1 hour of audio",
+      "audio-10h": "10 hours of audio",
+      "early-bird": "Early bird",
+      "night-owl": "Night owl"
     },
     "range": {
       "option_one": "Last day",

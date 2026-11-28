@@ -25,6 +25,27 @@ export interface DictationStats {
   longestStreak: number
   /** 本地小时 0..23 -> 累计识别字符数（长度恒为 24，热力图输入） */
   hourly: number[]
+  /** 累计语速（非空白字符/分钟 = characters ÷ audioMs）；无音频时长时 null */
+  charsPerMinute: number | null
+  /** 今日语速；今日无音频时长时 null */
+  todayCharsPerMinute: number | null
+  /** 平均单次会话字数；0 次会话时 null */
+  avgCharsPerSession: number | null
+  /** 平均单次会话音频毫秒；0 次会话时 null */
+  avgAudioMsPerSession: number | null
+  /**
+   * 上一窗口（rangeDays 之前再往前 rangeDays 天）的字符数——周环比基准。
+   * 「近 7 天 vs 上一窗 7 天」的对比项由此推导。
+   */
+  prevRecentCharacters: number
+  /** 周环比百分比（(recent − prev) ÷ prev × 100，四舍五入）；prev 为 0 时 null */
+  recentDeltaPercent: number | null
+  /** 本地日键 `YYYY-MM-DD` -> 当日字符数（stored 权威 / 历史回退），活跃日历输入 */
+  dailyCharacters: Record<string, number>
+  /** 最活跃星期（ISO：周一 = 0 … 周日 = 6）；无数据 null */
+  mostActiveWeekday: number | null
+  /** 工作日（周一~周五）字符数占总字符比例 0..1；无数据 null */
+  workdayShare: number | null
 }
 
 /**
@@ -174,25 +195,63 @@ function deriveHourly(historyItems: HistoryItem[], stored?: StoredDictationStats
 /**
  * 近 `rangeDays` 个**日历日**（含今天）的窗口求和，按本地 dayKey 逐日取
  * `stored.daily`。持久化日粒度只到「天」，无法还原历史聚合原来的滑动毫秒窗，
- * 但日历日窗更直观，且与 dayKey 口径一致。
+ * 但日历日窗更直观，且与 dayKey 口径一致。`endDaysAgo` 把窗口右端后移
+ * （0 = 今天截止；`rangeDays` = 上一同宽窗口，环比基准）。
  */
 function sumRecentCalendarDays(
   daily: Record<string, StoredDayStats>,
   rangeDays: number,
   now: Date,
+  endDaysAgo = 0,
 ): { sessions: number; characters: number; audioMs: number } {
   let sessions = 0
   let characters = 0
   let audioMs = 0
   for (let i = 0; i < rangeDays; i += 1) {
     const entry =
-      daily[buildDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - i))]
+      daily[
+        buildDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - endDaysAgo - i))
+      ]
     if (!entry) continue
     sessions += entry.sessions
     characters += entry.characters
     audioMs += entry.audioMs
   }
   return { sessions, characters, audioMs }
+}
+
+/** 字符 ÷ 音频时长 → 字/分钟；时长为 0（无数据 / 旧记录缺 duration）时 null。 */
+function charsPerMinute(characters: number, audioMs: number): number | null {
+  if (audioMs <= 0) return null
+  return Math.round((characters * 60_000) / audioMs)
+}
+
+/**
+ * 星期分布（ISO：周一 = 0 … 周日 = 6）。返回最活跃星期与工作日字符占比；
+ * 总字符为 0 时两者皆 null。占比 = 周一~周五字符 ÷ 总字符。
+ */
+function deriveWeekdayStats(dailyCharacters: Record<string, number>): {
+  mostActiveWeekday: number | null
+  workdayShare: number | null
+} {
+  const byWeekday = new Array<number>(7).fill(0)
+  let total = 0
+  for (const [key, chars] of Object.entries(dailyCharacters)) {
+    if (!Number.isFinite(chars) || chars <= 0) continue
+    const [y, m, d] = key.split('-').map(Number)
+    if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) continue
+    const jsDay = new Date(Date.UTC(y, m - 1, d)).getUTCDay()
+    const iso = (jsDay + 6) % 7
+    byWeekday[iso] += chars
+    total += chars
+  }
+  if (total <= 0) return { mostActiveWeekday: null, workdayShare: null }
+  let mostActiveWeekday = 0
+  byWeekday.forEach((chars, iso) => {
+    if (chars > byWeekday[mostActiveWeekday]) mostActiveWeekday = iso
+  })
+  const workdayShare = byWeekday.slice(0, 5).reduce((a, b) => a + b, 0) / total
+  return { mostActiveWeekday, workdayShare }
 }
 
 /**
@@ -250,40 +309,69 @@ export function computeStats(
 
   const storedToday = stored?.daily[buildDateKey(now)]
   const storedRecent = stored ? sumRecentCalendarDays(stored.daily, rangeDays, now) : null
-  const dailyCharsForPeak: Map<string, number> | Record<string, number> = stored
+  const storedPrev = stored ? sumRecentCalendarDays(stored.daily, rangeDays, now, rangeDays) : null
+  // 回退口径（仅 stored 缺失时）：上一同宽毫秒窗。
+  const prevCutoff = now.getTime() - 2 * rangeDays * 24 * 60 * 60 * 1000
+  const prevItems = dictationItems.filter(
+    (item) => item.timestamp >= prevCutoff && item.timestamp < cutoff.getTime(),
+  )
+  const dailyCharacters: Record<string, number> = stored
     ? Object.fromEntries(
         Object.entries(stored.daily).map(([key, day]) => [key, day.characters] as const),
       )
-    : historyDailyMap
-  const { peakDayCharacters, peakDayKey } = derivePeak(dailyCharsForPeak)
+    : Object.fromEntries(historyDailyMap)
+  const { peakDayCharacters, peakDayKey } = derivePeak(dailyCharacters)
   const { streakDays, longestStreak } = deriveStreaks(
     stored ? Object.keys(stored.daily) : historyDailyMap.keys(),
     now,
   )
+  const { mostActiveWeekday, workdayShare } = deriveWeekdayStats(dailyCharacters)
+
+  const recentCharacters = storedRecent
+    ? storedRecent.characters
+    : sumValues(recentItems.map((item) => countCharacters(item.text)))
+  const prevRecentCharacters = storedPrev
+    ? storedPrev.characters
+    : sumValues(prevItems.map((item) => countCharacters(item.text)))
+  const todayCharacters = stored
+    ? (storedToday?.characters ?? 0)
+    : sumValues(todayItems.map((item) => countCharacters(item.text)))
+  const todayAudioMs = stored
+    ? (storedToday?.audioMs ?? 0)
+    : sumValues(todayItems.map((item) => item.duration ?? 0))
+  const totalCharacters = stored ? stored.totals.characters : historyTotalCharacters
+  const totalAudioMs = stored ? stored.totals.audioMs : historyTotalAudioMs
+  const totalSessions = stored ? stored.totals.sessions : dictationItems.length
 
   return {
-    totalSessions: stored ? stored.totals.sessions : dictationItems.length,
-    totalCharacters: stored ? stored.totals.characters : historyTotalCharacters,
-    totalAudioMs: stored ? stored.totals.audioMs : historyTotalAudioMs,
-    recentCharacters: storedRecent
-      ? storedRecent.characters
-      : sumValues(recentItems.map((item) => countCharacters(item.text))),
+    totalSessions,
+    totalCharacters,
+    totalAudioMs,
+    recentCharacters,
     recentAudioMs: storedRecent
       ? storedRecent.audioMs
       : sumValues(recentItems.map((item) => item.duration ?? 0)),
     todaySessions: stored ? (storedToday?.sessions ?? 0) : todayItems.length,
-    todayDuration: stored
-      ? (storedToday?.audioMs ?? 0)
-      : sumValues(todayItems.map((item) => item.duration ?? 0)),
-    todayCharacters: stored
-      ? (storedToday?.characters ?? 0)
-      : sumValues(todayItems.map((item) => countCharacters(item.text))),
+    todayDuration: todayAudioMs,
+    todayCharacters,
     activeDays: stored ? Object.keys(stored.daily).length : historyDailyMap.size,
     peakDayCharacters,
     peakDayKey,
     streakDays,
     longestStreak,
     hourly: deriveHourly(dictationItems, stored),
+    charsPerMinute: charsPerMinute(totalCharacters, totalAudioMs),
+    todayCharsPerMinute: charsPerMinute(todayCharacters, todayAudioMs),
+    avgCharsPerSession: totalSessions > 0 ? totalCharacters / totalSessions : null,
+    avgAudioMsPerSession: totalSessions > 0 ? totalAudioMs / totalSessions : null,
+    prevRecentCharacters,
+    recentDeltaPercent:
+      prevRecentCharacters > 0
+        ? Math.round(((recentCharacters - prevRecentCharacters) / prevRecentCharacters) * 100)
+        : null,
+    dailyCharacters,
+    mostActiveWeekday,
+    workdayShare,
   }
 }
 
@@ -293,26 +381,53 @@ export const DICTATION_BADGE_IDS = [
   'chars-1k',
   'chars-10k',
   'chars-100k',
+  'chars-1m',
+  'day-1k',
+  'day-5k',
   'streak-7',
   'streak-30',
-  'day-1k',
+  'streak-100',
   'audio-1h',
+  'audio-10h',
+  'early-bird',
+  'night-owl',
 ] as const
 export type DictationBadgeId = (typeof DICTATION_BADGE_IDS)[number]
 
+/** 热力图口径的峰值小时（严格大于取首个最大；全 0 时 -1）。 */
+function peakHourOf(hourly: number[]): number {
+  let peak = -1
+  let best = 0
+  hourly.forEach((value, hour) => {
+    if (value > best) {
+      best = value
+      peak = hour
+    }
+  })
+  return peak
+}
+
 /**
  * 纯前端推导徽章点亮态（[`DICTATION_BADGE_IDS`] 全集两态）。
- * 由累计 / 峰值日 / 最长连续推导，无独立存储。
+ * 由累计 / 峰值日 / 最长连续 / 峰值小时推导，无独立存储。
+ * 「早起鸟 / 夜猫子」按**峰值小时**落点判定（05–08 / 22–04），互斥。
  */
 export function computeBadges(stats: DictationStats): Record<DictationBadgeId, boolean> {
+  const peakHour = peakHourOf(stats.hourly)
   return {
     'first-dictation': stats.totalSessions > 0,
     'chars-1k': stats.totalCharacters >= 1_000,
     'chars-10k': stats.totalCharacters >= 10_000,
     'chars-100k': stats.totalCharacters >= 100_000,
+    'chars-1m': stats.totalCharacters >= 1_000_000,
+    'day-1k': stats.peakDayCharacters >= 1_000,
+    'day-5k': stats.peakDayCharacters >= 5_000,
     'streak-7': stats.longestStreak >= 7,
     'streak-30': stats.longestStreak >= 30,
-    'day-1k': stats.peakDayCharacters >= 1_000,
+    'streak-100': stats.longestStreak >= 100,
     'audio-1h': stats.totalAudioMs >= 3_600_000,
+    'audio-10h': stats.totalAudioMs >= 36_000_000,
+    'early-bird': peakHour >= 5 && peakHour <= 8,
+    'night-owl': peakHour >= 22 || (peakHour >= 0 && peakHour <= 4),
   }
 }

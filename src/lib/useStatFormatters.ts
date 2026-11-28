@@ -33,5 +33,13 @@ export function useStatFormatters() {
     return date.toLocaleDateString(locale, { month: 'short', day: 'numeric' })
   }
 
-  return { t, locale, formatNumber, formatDuration, formatPeakDay }
+  /** ISO 星期（周一 = 0 … 周日 = 6）→ 本地化短星期名（周三 / Wed）。 */
+  const formatWeekday = (iso: number): string => {
+    const index = Math.min(6, Math.max(0, Math.round(iso)))
+    // 2024-01-01 是周一；UTC 日期算星期名，避开本地时区/夏令时扰动。
+    const date = new Date(Date.UTC(2024, 0, 1 + index))
+    return date.toLocaleDateString(locale, { weekday: 'short', timeZone: 'UTC' })
+  }
+
+  return { t, locale, formatNumber, formatDuration, formatPeakDay, formatWeekday }
 }

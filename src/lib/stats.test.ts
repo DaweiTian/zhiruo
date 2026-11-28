@@ -289,6 +289,15 @@ describe('computeBadges (derived achievements, full two-state set)', () => {
     streakDays: 0,
     longestStreak: 0,
     hourly: new Array<number>(24).fill(0),
+    charsPerMinute: null,
+    todayCharsPerMinute: null,
+    avgCharsPerSession: null,
+    avgAudioMsPerSession: null,
+    prevRecentCharacters: 0,
+    recentDeltaPercent: null,
+    dailyCharacters: {},
+    mostActiveWeekday: null,
+    workdayShare: null,
   }
 
   it('lights nothing before the first dictation', () => {
@@ -302,9 +311,174 @@ describe('computeBadges (derived achievements, full two-state set)', () => {
     expect(computeBadges({ ...base, totalCharacters: 1_000 })['chars-1k']).toBe(true)
     expect(computeBadges({ ...base, totalCharacters: 10_000 })['chars-10k']).toBe(true)
     expect(computeBadges({ ...base, totalCharacters: 100_000 })['chars-100k']).toBe(true)
+    expect(computeBadges({ ...base, totalCharacters: 1_000_000 })['chars-1m']).toBe(true)
     expect(computeBadges({ ...base, longestStreak: 7 })['streak-7']).toBe(true)
     expect(computeBadges({ ...base, longestStreak: 30 })['streak-30']).toBe(true)
+    expect(computeBadges({ ...base, longestStreak: 100 })['streak-100']).toBe(true)
     expect(computeBadges({ ...base, peakDayCharacters: 1_000 })['day-1k']).toBe(true)
+    expect(computeBadges({ ...base, peakDayCharacters: 5_000 })['day-5k']).toBe(true)
     expect(computeBadges({ ...base, totalAudioMs: 3_600_000 })['audio-1h']).toBe(true)
+    expect(computeBadges({ ...base, totalAudioMs: 36_000_000 })['audio-10h']).toBe(true)
+  })
+
+  it('lights early-bird / night-owl by peak hour band, mutually exclusive', () => {
+    const hourlyAt = (hour: number, value: number) => {
+      const hourly = new Array<number>(24).fill(0)
+      hourly[hour] = value
+      return hourly
+    }
+    expect(computeBadges({ ...base, hourly: hourlyAt(7, 100) })['early-bird']).toBe(true)
+    expect(computeBadges({ ...base, hourly: hourlyAt(7, 100) })['night-owl']).toBe(false)
+    expect(computeBadges({ ...base, hourly: hourlyAt(23, 100) })['night-owl']).toBe(true)
+    expect(computeBadges({ ...base, hourly: hourlyAt(23, 100) })['early-bird']).toBe(false)
+    expect(computeBadges({ ...base, hourly: hourlyAt(3, 100) })['night-owl']).toBe(true)
+    expect(computeBadges({ ...base, hourly: hourlyAt(14, 100) })['early-bird']).toBe(false)
+    expect(computeBadges({ ...base, hourly: hourlyAt(14, 100) })['night-owl']).toBe(false)
+    // 全 0：无峰值小时，两个都不亮
+    expect(computeBadges(base)['early-bird']).toBe(false)
+    expect(computeBadges(base)['night-owl']).toBe(false)
+    // 峰值取「严格大于」的首个最大：平局时以更早小时为准
+    const tied = new Array<number>(24).fill(0)
+    tied[14] = 50
+    tied[23] = 50
+    expect(computeBadges({ ...base, hourly: tied })['night-owl']).toBe(false)
+    expect(computeBadges({ ...base, hourly: tied })['early-bird']).toBe(false)
+  })
+})
+
+/**
+ * 派生指标（语速 / 平均单次 / 周环比 / 星期分布 / 日历输入）：全部可由
+ * stored `daily` + `totals` 推导，不新增存储字段。
+ */
+describe('computeStats derived metrics (rate / per-session / WoW / weekday)', () => {
+  const buildKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(
+      2,
+      '0',
+    )}`
+  const now = new Date()
+  const todayKey = buildKey(now)
+
+  // 2024-01-01 是周一（与 useStatFormatters.formatWeekday 同基准）
+  const MON = '2024-01-01'
+  const TUE = '2024-01-02'
+  const SAT = '2024-01-06'
+  const SUN = '2024-01-07'
+
+  const stored: StoredDictationStats = {
+    version: 3,
+    backfilled: true,
+    totals: { sessions: 8, characters: 800, audioMs: 40_000 },
+    daily: {
+      [todayKey]: { sessions: 2, characters: 200, audioMs: 10_000 },
+      [MON]: { sessions: 3, characters: 300, audioMs: 15_000 },
+      [TUE]: { sessions: 2, characters: 200, audioMs: 10_000 },
+      [SAT]: { sessions: 1, characters: 100, audioMs: 5_000 },
+    },
+    hourly: {},
+  }
+
+  it('computes chars-per-minute and per-session averages, null on zero denominators', () => {
+    const stats = computeStats([], stored, 7)
+    // 800 字 / 40 秒音频 = 1200 字/分
+    expect(stats.charsPerMinute).toBe(1200)
+    expect(stats.avgCharsPerSession).toBe(100)
+    expect(stats.avgAudioMsPerSession).toBe(5_000)
+    // 今日：200 字 / 10 秒 = 1200 字/分
+    expect(stats.todayCharsPerMinute).toBe(1200)
+
+    const noAudio = computeStats(
+      [],
+      { ...stored, totals: { sessions: 1, characters: 10, audioMs: 0 }, daily: {}, hourly: {} },
+      7,
+    )
+    expect(noAudio.charsPerMinute).toBeNull()
+    expect(noAudio.todayCharsPerMinute).toBeNull()
+    const empty = computeStats([], null, 7)
+    expect(empty.charsPerMinute).toBeNull()
+    expect(empty.avgCharsPerSession).toBeNull()
+    expect(empty.avgAudioMsPerSession).toBeNull()
+  })
+
+  it('computes week-over-week delta against the previous equal window', () => {
+    // 今天 200 字；上一窗（第 8..14 天前）无数据 → prev = 0 → delta null
+    const stats = computeStats([], stored, 7)
+    expect(stats.prevRecentCharacters).toBe(0)
+    expect(stats.recentDeltaPercent).toBeNull()
+    expect(stats.recentCharacters).toBe(200)
+
+    // 上一窗放 100 字（8 天前）：recent 200 vs prev 100 → +100%
+    const prevKey = buildKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 8))
+    const withPrev = computeStats(
+      [],
+      {
+        ...stored,
+        daily: { ...stored.daily, [prevKey]: { sessions: 1, characters: 100, audioMs: 5_000 } },
+      },
+      7,
+    )
+    expect(withPrev.prevRecentCharacters).toBe(100)
+    expect(withPrev.recentDeltaPercent).toBe(100)
+
+    // 下滑：prev 400 → (200 − 400) / 400 = −50%
+    const prevHeavy = computeStats(
+      [],
+      {
+        ...stored,
+        daily: {
+          ...stored.daily,
+          [prevKey]: { sessions: 4, characters: 400, audioMs: 20_000 },
+        },
+      },
+      7,
+    )
+    expect(prevHeavy.recentDeltaPercent).toBe(-50)
+  })
+
+  it('derives most-active weekday and workday share (ISO: Mon = 0)', () => {
+    // 只用固定 2024 键（周序确定）；混入 todayKey 会让结论依赖跑测当天是周几
+    const weekdayOnly: StoredDictationStats = {
+      version: 3,
+      backfilled: true,
+      totals: { sessions: 6, characters: 600, audioMs: 30_000 },
+      daily: {
+        [MON]: { sessions: 3, characters: 300, audioMs: 15_000 },
+        [TUE]: { sessions: 2, characters: 200, audioMs: 10_000 },
+        [SAT]: { sessions: 1, characters: 100, audioMs: 5_000 },
+      },
+      hourly: {},
+    }
+    const stats = computeStats([], weekdayOnly, 7)
+    // MON 300 + TUE 200 + SAT 100 = 600；周一共 300 最大；工作日 500 / 600
+    expect(stats.mostActiveWeekday).toBe(0)
+    expect(stats.workdayShare).toBeCloseTo(500 / 600, 5)
+    // dailyCharacters 原样透出（活跃日历输入）
+    expect(stats.dailyCharacters[MON]).toBe(300)
+    expect(stats.dailyCharacters[SUN]).toBeUndefined()
+
+    const weekendOnly = computeStats(
+      [],
+      {
+        version: 3,
+        backfilled: true,
+        totals: { sessions: 2, characters: 80, audioMs: 2 },
+        daily: {
+          [SAT]: { sessions: 1, characters: 50, audioMs: 1 },
+          [SUN]: { sessions: 1, characters: 30, audioMs: 1 },
+        },
+        hourly: {},
+      },
+      7,
+    )
+    expect(weekendOnly.mostActiveWeekday).toBe(5) // 周六（ISO）
+    expect(weekendOnly.workdayShare).toBe(0)
+
+    const none = computeStats(
+      [],
+      { ...stored, daily: {}, totals: { sessions: 0, characters: 0, audioMs: 0 } },
+      7,
+    )
+    expect(none.mostActiveWeekday).toBeNull()
+    expect(none.workdayShare).toBeNull()
   })
 })

@@ -50,6 +50,7 @@
     "section": {
       "today": "今日",
       "total": "累计",
+      "calendar": "活跃日历",
       "activity": "活跃时段",
       "badges": "成就"
     },
@@ -78,7 +79,23 @@
       "streakDays": "当前连续",
       "streakDaysHint": "连续听写不停",
       "longestStreak": "最长连续",
-      "longestStreakHint": "历史最佳纪录"
+      "longestStreakHint": "历史最佳纪录",
+      "charsPerMinute": "语速",
+      "rateUnit": "字/分",
+      "todayRate": "今日 {{value}} 字/分",
+      "avgSession": "平均每次",
+      "avgSessionDuration": "约 {{value}}/次",
+      "mostActiveWeekday": "最活跃星期",
+      "workdayShare": "工作日占 {{percent}}%",
+      "weekDelta": {
+        "up": "环比 ↑{{percent}}%",
+        "down": "环比 ↓{{percent}}%",
+        "flat": "环比持平"
+      }
+    },
+    "calendar": {
+      "legendLess": "少",
+      "legendMore": "多"
     },
     "heatmap": {
       "mostActive": "最活跃 {{range}} · {{value}} 字",
@@ -90,10 +107,16 @@
       "chars-1k": "累计 1 千字",
       "chars-10k": "累计 1 万字",
       "chars-100k": "累计 10 万字",
+      "chars-1m": "累计 100 万字",
+      "day-1k": "单日 1000 字",
+      "day-5k": "单日 5000 字",
       "streak-7": "连续 7 天",
       "streak-30": "连续 30 天",
-      "day-1k": "单日 1000 字",
-      "audio-1h": "音频 1 小时"
+      "streak-100": "连续 100 天",
+      "audio-1h": "音频 1 小时",
+      "audio-10h": "音频 10 小时",
+      "early-bird": "早起鸟",
+      "night-owl": "夜猫子"
     },
     "range": {
       "option_one": "最近 1 天",

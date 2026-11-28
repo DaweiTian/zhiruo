@@ -1,4 +1,19 @@
-import { BookOpen, Flag, Flame, Hash, Headphones, Library, Trophy, Zap } from 'lucide-react'
+import {
+  BookOpen,
+  Flag,
+  Flame,
+  Gem,
+  Hash,
+  Headphones,
+  Library,
+  Medal,
+  Moon,
+  Radio,
+  Rocket,
+  Sunrise,
+  Trophy,
+  Zap,
+} from 'lucide-react'
 import type { ReactNode } from 'react'
 import { DICTATION_BADGE_IDS, type DictationBadgeId } from '@/lib/stats'
 import { useStatFormatters } from '@/lib/useStatFormatters'
@@ -13,10 +28,16 @@ const BADGE_ICONS: Record<DictationBadgeId, ReactNode> = {
   'chars-1k': <Hash className="h-4 w-4" />,
   'chars-10k': <BookOpen className="h-4 w-4" />,
   'chars-100k': <Library className="h-4 w-4" />,
+  'chars-1m': <Gem className="h-4 w-4" />,
+  'day-1k': <Zap className="h-4 w-4" />,
+  'day-5k': <Rocket className="h-4 w-4" />,
   'streak-7': <Flame className="h-4 w-4" />,
   'streak-30': <Trophy className="h-4 w-4" />,
-  'day-1k': <Zap className="h-4 w-4" />,
+  'streak-100': <Medal className="h-4 w-4" />,
   'audio-1h': <Headphones className="h-4 w-4" />,
+  'audio-10h': <Radio className="h-4 w-4" />,
+  'early-bird': <Sunrise className="h-4 w-4" />,
+  'night-owl': <Moon className="h-4 w-4" />,
 }
 
 export default function BadgeGrid({ badges }: BadgeGridProps) {

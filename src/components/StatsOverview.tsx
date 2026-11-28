@@ -1,5 +1,15 @@
 import { ReactNode } from 'react'
-import { Type, Volume2, CalendarDays, TrendingUp, Flame, Trophy } from 'lucide-react'
+import {
+  Type,
+  Volume2,
+  CalendarDays,
+  CalendarCheck,
+  TrendingUp,
+  Flame,
+  Trophy,
+  Gauge,
+  Timer,
+} from 'lucide-react'
 import type { DictationStats } from '@/lib/stats'
 import { useStatFormatters } from '@/lib/useStatFormatters'
 
@@ -36,7 +46,7 @@ function StatCell({
 }
 
 export default function StatsOverview({ stats }: StatsOverviewProps) {
-  const { t, formatNumber, formatDuration, formatPeakDay } = useStatFormatters()
+  const { t, formatNumber, formatDuration, formatPeakDay, formatWeekday } = useStatFormatters()
   const rangeLabel = t('home.range.label', { count: rangeDays })
 
   return (
@@ -95,6 +105,48 @@ export default function StatsOverview({ stats }: StatsOverviewProps) {
         label={t('home.stats.longestStreak')}
         value={formatNumber(stats.longestStreak)}
         sub={t('home.stats.longestStreakHint')}
+      />
+      <StatCell
+        icon={<Gauge className="h-3.5 w-3.5" />}
+        label={t('home.stats.charsPerMinute')}
+        value={
+          stats.charsPerMinute === null
+            ? '—'
+            : `${formatNumber(stats.charsPerMinute)} ${t('home.stats.rateUnit')}`
+        }
+        sub={
+          stats.todayCharsPerMinute === null
+            ? '—'
+            : t('home.stats.todayRate', { value: formatNumber(stats.todayCharsPerMinute) })
+        }
+      />
+      <StatCell
+        icon={<Timer className="h-3.5 w-3.5" />}
+        label={t('home.stats.avgSession')}
+        value={
+          stats.avgCharsPerSession === null
+            ? '—'
+            : `${formatNumber(Math.round(stats.avgCharsPerSession))} ${t('home.charUnit')}`
+        }
+        sub={
+          stats.avgAudioMsPerSession === null
+            ? '—'
+            : t('home.stats.avgSessionDuration', {
+                value: formatDuration(stats.avgAudioMsPerSession),
+              })
+        }
+      />
+      <StatCell
+        icon={<CalendarCheck className="h-3.5 w-3.5" />}
+        label={t('home.stats.mostActiveWeekday')}
+        value={stats.mostActiveWeekday === null ? '—' : formatWeekday(stats.mostActiveWeekday)}
+        sub={
+          stats.workdayShare === null
+            ? t('home.summary.noActivity')
+            : t('home.stats.workdayShare', {
+                percent: Math.round(stats.workdayShare * 100),
+              })
+        }
       />
     </section>
   )

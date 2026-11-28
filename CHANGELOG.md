@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.19.6](https://github.com/DaweiTian/zhiruo/compare/v0.19.5...v0.19.6) (2026-11-28)
+
+修复剪贴板弹窗无法弹出（侧键按下闪现即消失）。
+
+### Bug Fixes
+
+- **picker:** 禁浏览器快捷键的 `Reload()` 与 show 竞态——`Reload()` 是异步
+  导航，同步屏障只保证「翻转动作」先于 show、不保证「导航完成」先于 show，
+  show 紧随其后时页面正在重载，`picker-update` 被重置中的页面吞掉（React
+  重挂载、监听器重建），面板表现为「闪一下就空/透明」。翻转触发 Reload 时
+  等导航落地再返回；Hub 路径不含此硬化故一直正常 ([7c560f2](https://github.com/DaweiTian/zhiruo/commit/7c560f2))
+- **picker:** WebView2 未就绪（窗口刚建、`CoreWebView2` 拿不到）由
+  `harden_app_windows` 在窗口仍隐藏时延迟重试——设置在首开前就位，show
+  路径不再 Reload（那才是闪现即空的根因）；返回 `HardenOutcome` 区分
+  已就绪/已翻转/未就绪/失败 ([7c560f2](https://github.com/DaweiTian/zhiruo/commit/7c560f2))
+- **mouse:** 侧键 150ms 防抖——同键重复投递（开关抖动 / 驱动双发）会让
+  `picker::toggle` 开了又关、同一口气里闪现即消失；hub 侧键是纯打开语义
+  本就免疫，速插面板的 toggle 须自防。真正连按仍正常开关 ([7c560f2](https://github.com/DaweiTian/zhiruo/commit/7c560f2))
+
 ### [0.19.5](https://github.com/DaweiTian/zhiruo/compare/v0.19.4...v0.19.5) (2026-11-28)
 
 主窗固定尺寸、剪贴板弹窗自建搜索、首页统计升级与后台降耗。

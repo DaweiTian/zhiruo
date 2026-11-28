@@ -29,11 +29,15 @@
 //!    **activated**, which is the documented trigger of the WebView2 ghost
 //!    titlebar (tauri#14764). Non-focusable keeps the bit in tao's own styles,
 //!    so no show can activate a capsule.
-//! 2. **Main window hide-to-tray lifecycle.** Closing the main window hides it
-//!    to the tray and arms a [`MAIN_DESTROY_DELAY`] timer that destroys the
-//!    whole main WebView process to reclaim memory. Reopening (tray menu /
-//!    settings hotkey / IPC) rebuilds it on demand through
-//!    [`ensure_main_window`] with the same configuration.
+//! 2. **Window hide-to-tray / delayed-destroy lifecycle.** Closing the main
+//!    window hides it to the tray and arms a [`MAIN_DESTROY_DELAY`] timer that
+//!    destroys the whole main WebView process to reclaim memory. Reopening
+//!    (tray menu / settings hotkey / IPC) rebuilds it on demand through
+//!    [`ensure_main_window`] with the same configuration. The picker / hub
+//!    panels use the same machinery for idle reclaim: [`ensure_picker_window`]
+//!    / [`ensure_hub_window`] arm a [`PANEL_DESTROY_DELAY`] timer on every
+//!    hand-out (generation-invalidated; a visible panel is never destroyed),
+//!    so a long-hidden panel's WebView is destroyed and rebuilt on next use.
 //! 3. **HUD overlay rebuild.** The capsule window is normally only hidden and
 //!    shown (`commands::overlay_show` / `hide_overlay`), but if it ever gets
 //!    destroyed (a renderer close call, `core:window:allow-close`, before the
@@ -105,12 +109,25 @@ pub const BACKGROUND_WINDOW_LABEL: &str = "background";
 /// beyond that, so the destroy can never drop a pending save.
 pub const MAIN_DESTROY_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
+/// 面板（picker / hub）WebView 的空闲销毁延迟：仿主窗生命周期回收隐藏窗的
+/// WebView2 内存。计时锚点是「最后一次 `ensure_*` 交出面板」——面板可见期间
+/// 到点自动放弃（可见性检查），重新获取面板会推进代际让旧定时器失效，所以
+/// 常用面板永远不会被拆掉，而闲置面板会在延迟后销毁、下次侧键/右键再走
+/// `build_*` 重建（首次弹出多几百 ms 冷启动，产品取舍如此）。
+pub const PANEL_DESTROY_DELAY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 /// Generation counter for the delayed-destroy timer. Every
 /// [`schedule_main_window_destroy`] records the generation its timer must still
 /// observe when it fires; any newer schedule or reopen bumps the counter so
 /// stale timers give up. This is what makes "hide -> reopen within 5 minutes"
 /// safe: the old timer can never destroy the freshly reopened window.
 static DESTROY_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// picker 延迟销毁代际（[`schedule_delayed_destroy`] 同一纪律）。
+static PICKER_DESTROY_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// hub 延迟销毁代际（[`schedule_delayed_destroy`] 同一纪律）。
+static HUB_DESTROY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Serializes main-window (re)creation so two overlapping opens can never
 /// create two windows with the same label.
@@ -742,21 +759,42 @@ pub fn hide_main_window_to_tray<R: tauri::Runtime>(app: &AppHandle<R>) {
 /// never be destroyed by the older timer (and neither can a hide -> reopen ->
 /// hide sequence get torn down early).
 pub fn schedule_main_window_destroy<R: tauri::Runtime>(app: &AppHandle<R>) {
-    let generation = DESTROY_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    schedule_delayed_destroy(
+        app,
+        MAIN_WINDOW_LABEL,
+        MAIN_DESTROY_DELAY,
+        &DESTROY_GENERATION,
+    );
+}
+
+/// Arm (or re-arm) a delayed destroy of a hidden window's WebView.
+///
+/// Only the newest timer acts: the generation captured here must still be the
+/// current one when the timer fires, so "hidden -> reused within `delay`" can
+/// never be destroyed by an older timer (and neither can a hide -> reuse ->
+/// hide sequence get torn down early). Shared by the main window hide-to-tray
+/// path and the picker / hub idle-destroy path.
+fn schedule_delayed_destroy<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    label: &'static str,
+    delay: std::time::Duration,
+    generation: &'static AtomicU64,
+) {
+    let gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(MAIN_DESTROY_DELAY).await;
+        tokio::time::sleep(delay).await;
         // Run the final checks and the destroy on the main thread: `destroy`
         // must not be invoked from a WebView2 callback, and re-checking the
         // generation at execution time closes the race with a concurrent
-        // reopen (`ensure_main_window` bumps the generation before handing the
-        // window out).
+        // reopen (the ensure/open paths arm a newer generation before handing
+        // the window out).
         let checker = handle.clone();
         let result = handle.run_on_main_thread(move || {
-            if DESTROY_GENERATION.load(Ordering::SeqCst) != generation {
+            if generation.load(Ordering::SeqCst) != gen {
                 return; // stale timer: the window was reopened in the meantime
             }
-            let Some(window) = checker.get_webview_window(MAIN_WINDOW_LABEL) else {
+            let Some(window) = checker.get_webview_window(label) else {
                 return;
             };
             // Belt and braces: never tear down a window that is on screen.
@@ -768,11 +806,11 @@ pub fn schedule_main_window_destroy<R: tauri::Runtime>(app: &AppHandle<R>) {
             // path stays the only real exit; process exit reclaims whatever is
             // still pending.
             if let Err(e) = window.destroy() {
-                log::warn!("main window destroy failed: {e}");
+                log::warn!("{label} window destroy failed: {e}");
             }
         });
         if let Err(e) = result {
-            log::warn!("main window destroy dispatch failed: {e}");
+            log::warn!("{label} destroy dispatch failed: {e}");
         }
     });
 }
@@ -1092,21 +1130,31 @@ pub fn ensure_hub_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Webvie
     let _guard = HUB_CREATION_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
+    let window = if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
         harden_overlay_window(&window);
-        return Some(window);
-    }
-    match build_hub_window(app) {
-        Ok(window) => Some(window),
-        Err(e) => {
-            // A concurrent rebuild won the race (duplicate label) or creation
-            // failed transiently: prefer the existing window over giving up.
-            log::warn!("hub window build failed ({e}); falling back to the existing window");
-            let window = app.get_webview_window(HUB_WINDOW_LABEL)?;
-            harden_overlay_window(&window);
-            Some(window)
+        window
+    } else {
+        match build_hub_window(app) {
+            Ok(window) => window,
+            Err(e) => {
+                // A concurrent rebuild won the race (duplicate label) or creation
+                // failed transiently: prefer the existing window over giving up.
+                log::warn!("hub window build failed ({e}); falling back to the existing window");
+                let window = app.get_webview_window(HUB_WINDOW_LABEL)?;
+                harden_overlay_window(&window);
+                window
+            }
         }
-    }
+    };
+    // 交出即挂空闲销毁（新代际使旧定时器失效 = 顺带取消）：同 picker 的
+    // [`ensure_picker_window`] 纪律，常用面板每代被新定时器顶掉、闲置才拆。
+    schedule_delayed_destroy(
+        app,
+        HUB_WINDOW_LABEL,
+        PANEL_DESTROY_DELAY,
+        &HUB_DESTROY_GENERATION,
+    );
+    Some(window)
 }
 
 /// Rebuild the hub with the same shape as the `hub` entry in
@@ -1165,19 +1213,29 @@ pub fn ensure_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
     let _guard = PICKER_CREATION_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(window) = app.get_webview_window(PICKER_WINDOW_LABEL) {
+    let window = if let Some(window) = app.get_webview_window(PICKER_WINDOW_LABEL) {
         harden_picker_window(&window);
-        return Some(window);
-    }
-    match build_picker_window(app) {
-        Ok(window) => Some(window),
-        Err(e) => {
-            log::warn!("picker window build failed ({e}); falling back to the existing window");
-            let window = app.get_webview_window(PICKER_WINDOW_LABEL)?;
-            harden_picker_window(&window);
-            Some(window)
+        window
+    } else {
+        match build_picker_window(app) {
+            Ok(window) => window,
+            Err(e) => {
+                log::warn!("picker window build failed ({e}); falling back to the existing window");
+                let window = app.get_webview_window(PICKER_WINDOW_LABEL)?;
+                harden_picker_window(&window);
+                window
+            }
         }
-    }
+    };
+    // 交出即挂空闲销毁（新代际使旧定时器失效 = 顺带取消）：面板常用时每代
+    // 都被新定时器顶掉，闲置 [`PANEL_DESTROY_DELAY`] 才真的拆，下次再重建。
+    schedule_delayed_destroy(
+        app,
+        PICKER_WINDOW_LABEL,
+        PANEL_DESTROY_DELAY,
+        &PICKER_DESTROY_GENERATION,
+    );
+    Some(window)
 }
 
 /// Rebuild the picker with the same shape as the `picker` entry in

@@ -415,11 +415,13 @@ mod win {
     use tauri::{AppHandle, Manager};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetAncestor, GetCursorPos, GetWindowRect, PeekMessageW,
-        SetWindowsHookExW, TranslateMessage, WindowFromPoint, GA_ROOT, HHOOK, MSG, MSLLHOOKSTRUCT,
-        PM_REMOVE, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+        CallNextHookEx, DispatchMessageW, GetAncestor, GetCursorPos, GetMessageW, GetWindowRect,
+        PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, WindowFromPoint,
+        GA_ROOT, HHOOK, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
     use super::{ignore_flip, pack_hit_rect, point_in_rect, unpack_hit_rect, CapsuleKind, HitRect};
@@ -530,11 +532,11 @@ mod win {
         Disable,
     }
 
-    /// Pump tick. The message queue must be drained continuously — that is
-    /// what delivers hook callbacks — so this stays at the low "armed" value
-    /// for the whole process lifetime now (hover flips want low latency: the
-    /// flip must land long before a deliberate click arrives on the capsule).
-    const POLL_ARMED: Duration = Duration::from_millis(5);
+    /// Hook-install retry wakeup posted to the pump thread ([`pump_loop`]):
+    /// an install failure backs off for [`HOOK_RETRY_INTERVAL`] and then posts
+    /// this message — no polling needed even when the queue is otherwise
+    /// silent (the pump blocks on `GetMessageW`).
+    const WM_APP_HOOK_RETRY: u32 = WM_APP + 1;
 
     /// Retry delay after `SetWindowsHookExW` fails. Slow on purpose: a hot
     /// retry loop would spam the log and burn CPU for a condition that is
@@ -1082,46 +1084,64 @@ mod win {
         crate::windowing::harden_overlay_window(&win);
     }
 
-    /// Hook thread body: keep the message queue pumped (that is what delivers
-    /// low-level hook callbacks) and install the hook. The hook is **permanent**
-    /// (hover passthrough needs it whatever `mouse.middleClickPtt` says), so it
-    /// is installed once and only re-attempted slowly on failure; the handle
-    /// never leaves this thread.
+    /// Hook thread body: install the hook, then **block** on the thread
+    /// message queue. Retrieving messages is what makes the system call the
+    /// low-level hook on this thread; `GetMessageW` sleeps until there is
+    /// something to retrieve, so an idle machine costs zero wakeups (the old
+    /// `PeekMessageW` + 5ms tick woke 200×/s forever) *and* hook callbacks are
+    /// dispatched immediately instead of waiting out the next tick. The hook is
+    /// **permanent** (hover passthrough needs it whatever `mouse.middleClickPtt`
+    /// says), so it is installed once and only re-attempted slowly on failure;
+    /// the handle never leaves this thread.
     fn pump_loop() {
-        let mut hook: HHOOK = std::ptr::null_mut();
         let mut msg: MSG = unsafe { std::mem::zeroed() };
-        let mut next_install_attempt = std::time::Instant::now();
+        // Force-create this thread's message queue before any
+        // `PostThreadMessageW` retry can target it (posting to a queue-less
+        // thread fails).
+        unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
+        let thread_id = unsafe { GetCurrentThreadId() };
+        let mut hook = install_hook_or_schedule_retry(thread_id);
         loop {
-            if hook.is_null() && std::time::Instant::now() >= next_install_attempt {
-                hook = unsafe {
-                    SetWindowsHookExW(
-                        WH_MOUSE_LL as _,
-                        Some(low_level_mouse_proc),
-                        std::ptr::null_mut(),
-                        0,
-                    )
-                };
-                if hook.is_null() {
-                    // Never retry in a hot loop (a failed install is a
-                    // process-wide condition); back off and try again slowly.
-                    log::error!(
-                        "mouse: SetWindowsHookExW(WH_MOUSE_LL) failed; hover passthrough and middle-click push-to-talk are inactive"
-                    );
-                    next_install_attempt = std::time::Instant::now() + HOOK_RETRY_INTERVAL;
-                }
+            let status = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
+            if status == 0 || status == -1 {
+                return; // WM_QUIT or retrieval failure: nothing left to pump
             }
-
-            // Drain the thread message queue. Retrieving messages is also what
-            // makes the system call the low-level hook on this thread.
-            while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-                unsafe {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
+            if hook.is_null() && msg.message == WM_APP_HOOK_RETRY {
+                hook = install_hook_or_schedule_retry(thread_id);
+                continue;
             }
-
-            std::thread::sleep(POLL_ARMED);
+            unsafe {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
+    }
+
+    /// Install the permanent hook. On failure the log explains the lost
+    /// features and a [`WM_APP_HOOK_RETRY`] is posted back to the pump thread
+    /// after [`HOOK_RETRY_INTERVAL`] (a failed install is a process-wide
+    /// condition — never retry hot). Returns null until an attempt succeeds.
+    fn install_hook_or_schedule_retry(thread_id: u32) -> HHOOK {
+        let hook = unsafe {
+            SetWindowsHookExW(
+                WH_MOUSE_LL as _,
+                Some(low_level_mouse_proc),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if hook.is_null() {
+            log::error!(
+                "mouse: SetWindowsHookExW(WH_MOUSE_LL) failed; hover passthrough and middle-click push-to-talk are inactive"
+            );
+            std::thread::spawn(move || {
+                std::thread::sleep(HOOK_RETRY_INTERVAL);
+                unsafe {
+                    let _ = PostThreadMessageW(thread_id, WM_APP_HOOK_RETRY, 0, 0);
+                }
+            });
+        }
+        hook
     }
 
     /// The session action a hook message may cause. `None` (from [`classify`])

@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.19.7](https://github.com/DaweiTian/zhiruo/compare/v0.19.6...v0.19.7) (2026-11-28)
+
+修复闲置几分钟后剪贴板弹窗再次闪现不起，还焦合成的 Alt 键不再误触目标应用。
+
+### Bug Fixes
+
+- **picker:** 闲置几分钟后按侧键又「闪一下就起不来」——WebView2 渲染进程
+  空闲回收后冷启动重载（与我们的 `Reload` 同类竞态，只是触发方是系统回收），
+  首发 `picker-update` 被重置中的页面吞掉。show 后延迟补发一次（代际仍匹配
+  才发，不追打新会话）+ `getPickerData` 失败重试（IPC 通道尚未就绪时），双层兜住数据面 ([211eab8](https://github.com/DaweiTian/zhiruo/commit/211eab8))
+- **picker:** 还焦时合成的 Alt 键被目标应用吃到——金山文档把它当快捷键前缀
+  激活菜单栏（「相当于按了 Alt」）。`tap_alt` 是 `SetForegroundWindow` 前台
+  切换限制的解锁 hack，主路径改用 `AttachThreadInput` 挂输入队列（不产生
+  任何按键），挂不动前台时才保底敲 Alt 并留痕 ([211eab8](https://github.com/DaweiTian/zhiruo/commit/211eab8))
+
 ### [0.19.6](https://github.com/DaweiTian/zhiruo/compare/v0.19.5...v0.19.6) (2026-11-28)
 
 修复剪贴板弹窗无法弹出（侧键按下闪现即消失）。

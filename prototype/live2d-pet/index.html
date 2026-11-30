@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>芷若 · Live2D 二次元宠物原型</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1419;
+      --panel: rgba(22, 30, 38, 0.88);
+      --line: rgba(255, 255, 255, 0.08);
+      --text: #e8eef4;
+      --muted: #8b9aab;
+      --accent: #d2a6ff;
+      --radius: 16px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background:
+        radial-gradient(1100px 700px at 70% 18%, rgba(210, 166, 255, 0.14), transparent 55%),
+        radial-gradient(900px 620px at 18% 82%, rgba(126, 184, 232, 0.10), transparent 52%),
+        var(--bg);
+      color: var(--text);
+    }
+
+    #app { position: relative; width: 100%; height: 100%; }
+
+    #canvas-holder {
+      position: absolute;
+      inset: 0;
+      cursor: pointer;
+    }
+
+    #canvas-holder canvas {
+      width: 100% !important;
+      height: 100% !important;
+    }
+
+    .topbar {
+      position: absolute;
+      top: 20px;
+      left: 24px;
+      right: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      z-index: 5;
+      pointer-events: none;
+    }
+
+    .brand h1 { font-size: 20px; font-weight: 650; letter-spacing: 0.02em; }
+    .brand p { margin-top: 4px; color: var(--muted); font-size: 13px; }
+
+    .pill {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 12px;
+      backdrop-filter: blur(12px);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px rgba(210, 166, 255, 0.8);
+    }
+
+    .panel {
+      position: absolute;
+      left: 24px;
+      bottom: 24px;
+      width: min(380px, calc(100vw - 48px));
+      padding: 18px;
+      border-radius: var(--radius);
+      background: var(--panel);
+      border: 1px solid var(--line);
+      backdrop-filter: blur(16px);
+      z-index: 5;
+    }
+
+    .panel h2 {
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .row:last-child { margin-bottom: 0; }
+
+    button {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: 0.18s ease;
+    }
+
+    button:hover {
+      border-color: rgba(210, 166, 255, 0.5);
+      background: rgba(210, 166, 255, 0.12);
+    }
+
+    button.active {
+      background: rgba(210, 166, 255, 0.22);
+      border-color: rgba(210, 166, 255, 0.65);
+      color: #edd9ff;
+    }
+
+    .hint {
+      margin-top: 12px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .pet-card {
+      position: absolute;
+      right: 24px;
+      bottom: 24px;
+      width: min(250px, calc(100vw - 48px));
+      padding: 16px;
+      border-radius: var(--radius);
+      background: var(--panel);
+      border: 1px solid var(--line);
+      backdrop-filter: blur(16px);
+      z-index: 5;
+    }
+
+    .pet-card .name { font-size: 18px; font-weight: 650; }
+    .pet-card .tag { margin-top: 4px; color: var(--muted); font-size: 12px; }
+
+    .pet-card .state {
+      margin-top: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: rgba(210, 166, 255, 0.12);
+      color: #e4c9ff;
+      font-size: 12px;
+    }
+
+    #toast {
+      position: absolute;
+      top: 88px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      padding: 10px 16px;
+      border-radius: 999px;
+      background: rgba(22, 30, 38, 0.92);
+      border: 1px solid var(--line);
+      color: var(--text);
+      font-size: 13px;
+      opacity: 0;
+      transition: 0.25s ease;
+      z-index: 6;
+      pointer-events: none;
+    }
+
+    #toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    @media (max-width: 720px) {
+      .pet-card { display: none; }
+      .topbar { left: 16px; right: 16px; top: 16px; }
+      .panel { left: 16px; right: 16px; bottom: 16px; width: auto; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="canvas-holder"></div>
+
+    <div class="topbar">
+      <div class="brand">
+        <h1>芷若 · Live2D 桌面宠物</h1>
+        <p>二次元方案 · 会呼吸 · 眼神跟随 · 点触互动</p>
+      </div>
+      <div class="pill"><span class="dot"></span>Cubism 示例模型 · 可换定制角色</div>
+    </div>
+
+    <div id="toast"></div>
+
+    <div class="panel">
+      <h2>表情</h2>
+      <div class="row" id="expr-row">
+        <button data-expr="f00">默认</button>
+        <button data-expr="f01">开心</button>
+        <button data-expr="f02">害羞</button>
+        <button data-expr="f03">发呆</button>
+        <button data-expr="f04">惊讶</button>
+      </div>
+
+      <h2>动作</h2>
+      <div class="row" id="motion-row">
+        <button data-motion="Idle">待机呼吸</button>
+        <button data-motion="Tap">打招呼</button>
+        <button data-motion="tap_body">点身体</button>
+      </div>
+
+      <h2>视线</h2>
+      <div class="row" id="gaze-row">
+        <button data-gaze="on" class="active">跟随鼠标</button>
+        <button data-gaze="off">看前方</button>
+      </div>
+
+      <div class="hint">
+        移动鼠标，她的眼神会跟着你走；点一点人物会触发脸部/身体反应。这是 Live2D 官方示例模型「Haru」，用来验证二次元动态效果。
+      </div>
+    </div>
+
+    <div class="pet-card">
+      <div class="name">遥 / Haru</div>
+      <div class="tag">Live2D 官方示例 · 网格形变 + 物理骨骼</div>
+      <div class="state">
+        <span class="dot"></span>
+        <span id="pet-state">待机中…</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="./vendor/live2dcubismcore.min.js"></script>
+  <script src="./vendor/pixi.min.js"></script>
+  <script src="./vendor/cubism4.min.js"></script>
+  <script>
+    const holder = document.getElementById('canvas-holder')
+    const toastEl = document.getElementById('toast')
+    const stateEl = document.getElementById('pet-state')
+
+    const app = new PIXI.Application({
+      resizeTo: window,
+      backgroundAlpha: 0,
+      antialias: true,
+      autoDensity: true,
+      resolution: Math.min(window.devicePixelRatio || 1, 2)
+    })
+    holder.appendChild(app.view)
+
+    let model = null
+    let gazeOn = true
+    let toastTimer = null
+
+    function toast(msg) {
+      toastEl.textContent = msg
+      toastEl.classList.add('show')
+      stateEl.textContent = msg
+      clearTimeout(toastTimer)
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1600)
+    }
+
+    function fitModel() {
+      if (!model) return
+      const w = app.screen.width
+      const h = app.screen.height
+      const scale = Math.min(w / model.internalModel.width, h / model.internalModel.height) * 0.92
+      model.scale.set(scale)
+      model.position.set(w * 0.56, h * 0.92)
+      model.anchor.set(0.5, 1)
+    }
+
+    async function boot() {
+      try {
+        model = await PIXI.live2d.Live2DModel.from('./models/haru/haru_greeter_t03.model3.json', {
+          autoInteract: true,
+          autoUpdate: true
+        })
+
+        app.stage.addChild(model)
+        fitModel()
+        window.addEventListener('resize', fitModel)
+
+        // mouse gaze
+        window.addEventListener('pointermove', (e) => {
+          if (!model || !gazeOn) return
+          const rect = app.view.getBoundingClientRect()
+          model.focus(e.clientX - rect.left, e.clientY - rect.top)
+        })
+
+        // tap / hit areas
+        model.on('hit', (hitAreas) => {
+          const names = Array.isArray(hitAreas) ? hitAreas : [hitAreas]
+          const joined = names.join(',')
+          if (joined.includes('face') || joined.includes('Head') || joined.includes('head')) {
+            toast('脸被戳了戳～')
+            try { model.motion('Tap') } catch (_) {}
+          } else if (joined.includes('body') || joined.includes('Body')) {
+            toast('晃了晃身体～')
+            try { model.motion('Tap') } catch (_) {}
+          } else {
+            toast('戳了一下～')
+            try { model.motion('Tap') } catch (_) {}
+          }
+        })
+
+        toast('Live2D 已就绪')
+      } catch (err) {
+        console.error(err)
+        toast('模型加载失败：' + err.message)
+      }
+    }
+
+    // expression buttons
+    document.querySelectorAll('#expr-row button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!model) return
+        document.querySelectorAll('#expr-row button').forEach((b) => b.classList.remove('active'))
+        btn.classList.add('active')
+        try {
+          model.expression(btn.dataset.expr)
+          toast('表情：' + btn.textContent)
+        } catch (e) {
+          toast('表情切换失败')
+        }
+      })
+    })
+
+    // motion buttons
+    document.querySelectorAll('#motion-row button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!model) return
+        document.querySelectorAll('#motion-row button').forEach((b) => b.classList.remove('active'))
+        btn.classList.add('active')
+        try {
+          const group = btn.dataset.motion
+          model.motion(group)
+          toast('动作：' + btn.textContent)
+        } catch (e) {
+          toast('动作触发失败')
+        }
+      })
+    })
+
+    // gaze toggle
+    document.querySelectorAll('#gaze-row button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        gazeOn = btn.dataset.gaze === 'on'
+        document.querySelectorAll('#gaze-row button').forEach((b) => b.classList.remove('active'))
+        btn.classList.add('active')
+        if (!gazeOn && model) {
+          try { model.focus(0, 0) } catch (_) {}
+        }
+        toast(gazeOn ? '视线跟随已开启' : '视线跟随已关闭')
+      })
+    })
+
+    boot()
+  </script>
+</body>
+</html>

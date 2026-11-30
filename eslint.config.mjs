@@ -172,6 +172,10 @@ export default tseslint.config(
       'output/',
       '.playwright-cli/',
 
+      // 原型第三方运行时（Live2D / pixi 等压缩产物）
+      'prototype/**/vendor/',
+      'prototype/**/*.min.js',
+
       // 系统文件
       '.DS_Store',
       'Thumbs.db',

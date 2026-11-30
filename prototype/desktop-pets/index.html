@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>芷若 · 3D 桌面宠物原型</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1419;
+      --panel: rgba(22, 30, 38, 0.88);
+      --line: rgba(255, 255, 255, 0.08);
+      --text: #e8eef4;
+      --muted: #8b9aab;
+      --accent: #8fbc74;
+      --accent-2: #7eb8e8;
+      --radius: 16px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background:
+        radial-gradient(1200px 700px at 70% 20%, rgba(143, 188, 116, 0.12), transparent 55%),
+        radial-gradient(900px 600px at 20% 80%, rgba(126, 184, 232, 0.10), transparent 50%),
+        var(--bg);
+      color: var(--text);
+    }
+
+    #app {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+
+    #c {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .topbar {
+      position: absolute;
+      top: 20px;
+      left: 24px;
+      right: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      z-index: 5;
+      pointer-events: none;
+    }
+
+    .brand {
+      pointer-events: auto;
+    }
+
+    .brand h1 {
+      font-size: 20px;
+      font-weight: 650;
+      letter-spacing: 0.02em;
+    }
+
+    .brand p {
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .pill {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 12px;
+      backdrop-filter: blur(12px);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px rgba(143, 188, 116, 0.8);
+    }
+
+    .panel {
+      position: absolute;
+      left: 24px;
+      bottom: 24px;
+      width: min(360px, calc(100vw - 48px));
+      padding: 18px;
+      border-radius: var(--radius);
+      background: var(--panel);
+      border: 1px solid var(--line);
+      backdrop-filter: blur(16px);
+      z-index: 5;
+    }
+
+    .panel h2 {
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .row:last-child { margin-bottom: 0; }
+
+    button {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: 0.18s ease;
+    }
+
+    button:hover {
+      border-color: rgba(143, 188, 116, 0.45);
+      background: rgba(143, 188, 116, 0.12);
+    }
+
+    button.active {
+      background: rgba(143, 188, 116, 0.22);
+      border-color: rgba(143, 188, 116, 0.65);
+      color: #d9f0c8;
+    }
+
+    .hint {
+      margin-top: 12px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .pet-card {
+      position: absolute;
+      right: 24px;
+      bottom: 24px;
+      width: min(240px, calc(100vw - 48px));
+      padding: 16px;
+      border-radius: var(--radius);
+      background: var(--panel);
+      border: 1px solid var(--line);
+      backdrop-filter: blur(16px);
+      z-index: 5;
+    }
+
+    .pet-card .name {
+      font-size: 18px;
+      font-weight: 650;
+    }
+
+    .pet-card .tag {
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .pet-card .state {
+      margin-top: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: rgba(126, 184, 232, 0.12);
+      color: #b7d7f5;
+      font-size: 12px;
+    }
+
+    @media (max-width: 720px) {
+      .pet-card { display: none; }
+      .topbar { left: 16px; right: 16px; top: 16px; }
+      .panel { left: 16px; right: 16px; bottom: 16px; width: auto; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <canvas id="c"></canvas>
+
+    <div class="topbar">
+      <div class="brand">
+        <h1>芷若 · 桌面宠物</h1>
+        <p>Three.js 立体形象原型 · 布偶猫 / 阿拉斯加</p>
+      </div>
+      <div class="pill"><span class="dot"></span>原型演示 · 可切换互动状态</div>
+    </div>
+
+    <div class="panel">
+      <h2>选择小伙伴</h2>
+      <div class="row" id="pet-switch">
+        <button data-pet="ragdoll" class="active">布偶猫 · 米米</button>
+        <button data-pet="malamute">阿拉斯加 · 雪球</button>
+      </div>
+
+      <h2>互动状态</h2>
+      <div class="row" id="state-switch">
+        <button data-state="idle" class="active">待机</button>
+        <button data-state="listening">语音输入</button>
+        <button data-state="typing">键盘敲击</button>
+        <button data-state="happy">开心</button>
+      </div>
+
+      <div class="hint">
+        点击画布可抚摸宠物。后续可接入芷若的会话事件：开始听写时竖耳朵，打字时摇尾巴，识别完成时开心转圈。
+      </div>
+    </div>
+
+    <div class="pet-card">
+      <div class="name" id="pet-name">米米</div>
+      <div class="tag" id="pet-tag">布偶猫 · 蓝眼睛 · 重点色</div>
+      <div class="state"><span class="dot" style="background:#7eb8e8;box-shadow:0 0 10px rgba(126,184,232,.8)"></span><span id="pet-state">待机中</span></div>
+    </div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./node_modules/three/build/three.module.js"
+      }
+    }
+  </script>
+  <script type="module">
+    import * as THREE from 'three'
+
+    const canvas = document.getElementById('c')
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance'
+    })
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    renderer.setSize(window.innerWidth, window.innerHeight)
+    renderer.outputColorSpace = THREE.SRGBColorSpace
+    renderer.toneMapping = THREE.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1.05
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+
+    const scene = new THREE.Scene()
+    const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 50)
+    camera.position.set(0, 1.25, 5.1)
+
+    const hemi = new THREE.HemisphereLight(0xddeeff, 0x1a221c, 1.15)
+    scene.add(hemi)
+
+    const key = new THREE.DirectionalLight(0xfff2dd, 1.55)
+    key.position.set(3.2, 5.2, 4.2)
+    key.castShadow = true
+    key.shadow.mapSize.set(2048, 2048)
+    key.shadow.camera.near = 0.5
+    key.shadow.camera.far = 16
+    key.shadow.camera.left = -4
+    key.shadow.camera.right = 4
+    key.shadow.camera.top = 4
+    key.shadow.camera.bottom = -4
+    key.shadow.bias = -0.0002
+    scene.add(key)
+
+    const fill = new THREE.DirectionalLight(0x9ec9ff, 0.55)
+    fill.position.set(-3.5, 2.2, -2.5)
+    scene.add(fill)
+
+    const rim = new THREE.DirectionalLight(0xffd7a8, 0.35)
+    rim.position.set(0.5, 2.4, -4)
+    scene.add(rim)
+
+    const ground = new THREE.Mesh(
+      new THREE.CircleGeometry(3.2, 64),
+      new THREE.MeshStandardMaterial({
+        color: 0x18222b,
+        roughness: 0.92,
+        metalness: 0.02,
+        transparent: true,
+        opacity: 0.9
+      })
+    )
+    ground.rotation.x = -Math.PI / 2
+    ground.position.y = -0.72
+    ground.receiveShadow = true
+    scene.add(ground)
+
+    const shadowDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(1.15, 48),
+      new THREE.MeshBasicMaterial({
+        color: 0x000000,
+        transparent: true,
+        opacity: 0.18
+      })
+    )
+    shadowDisc.rotation.x = -Math.PI / 2
+    shadowDisc.position.y = -0.705
+    scene.add(shadowDisc)
+
+    function mat(color, opts = {}) {
+      return new THREE.MeshStandardMaterial({
+        color,
+        roughness: opts.roughness ?? 0.72,
+        metalness: opts.metalness ?? 0.02,
+        emissive: opts.emissive ?? 0x000000,
+        emissiveIntensity: opts.emissiveIntensity ?? 0,
+        flatShading: false
+      })
+    }
+
+    function sphere(r, color, opts = {}) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(r, 48, 32), mat(color, opts))
+      m.castShadow = true
+      m.receiveShadow = true
+      return m
+    }
+
+    function ellipsoid(rx, ry, rz, color, opts = {}) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), mat(color, opts))
+      m.scale.set(rx, ry, rz)
+      m.castShadow = true
+      m.receiveShadow = true
+      return m
+    }
+
+    function roundedCone(rt, rb, h, color, opts = {}) {
+      const m = new THREE.Mesh(new THREE.CapsuleGeometry((rt + rb) * 0.5, h, 8, 24), mat(color, opts))
+      m.castShadow = true
+      m.receiveShadow = true
+      return m
+    }
+
+    function makeEye(isLeft, options = {}) {
+      const g = new THREE.Group()
+      const size = options.size ?? 0.155
+      const eyeColor = options.color ?? 0x5bb7ff
+      const shine = options.shine ?? true
+
+      const white = ellipsoid(size * 0.92, size * 1.18, size * 0.72, 0xf7fbff, { roughness: 0.28 })
+      const iris = ellipsoid(size * 0.62, size * 0.82, size * 0.42, eyeColor, {
+        roughness: 0.22,
+        emissive: eyeColor,
+        emissiveIntensity: 0.18
+      })
+      iris.position.z = size * 0.38
+      const pupil = ellipsoid(size * 0.28, size * 0.42, size * 0.22, 0x12151a, { roughness: 0.35 })
+      pupil.position.z = size * 0.58
+
+      g.add(white, iris, pupil)
+
+      if (shine) {
+        const s1 = sphere(size * 0.14, 0xffffff, { roughness: 0.15, emissive: 0xffffff, emissiveIntensity: 0.35 })
+        s1.position.set(size * 0.22, size * 0.32, size * 0.72)
+        const s2 = sphere(size * 0.07, 0xffffff, { roughness: 0.15, emissive: 0xffffff, emissiveIntensity: 0.25 })
+        s2.position.set(-size * 0.18, -size * 0.18, size * 0.7)
+        g.add(s1, s2)
+      }
+
+      g.position.x = isLeft ? -0.28 : 0.28
+      return g
+    }
+
+    function makeNose(color = 0xe8919b, width = 0.12, height = 0.085) {
+      const n = ellipsoid(width, height, 0.07, color, { roughness: 0.45 })
+      n.position.set(0, 0, 0)
+      return n
+    }
+
+    function createRagdoll() {
+      const root = new THREE.Group()
+      const body = new THREE.Group()
+      root.add(body)
+
+      const cream = 0xf3ead9
+      const point = 0x8a7362
+      const pointDark = 0x6f5b4d
+      const pink = 0xf0a8b0
+      const chest = 0xfaf4ea
+
+      const torso = ellipsoid(0.72, 0.62, 0.58, cream, { roughness: 0.78 })
+      torso.position.set(0, 0.05, 0)
+      body.add(torso)
+
+      const chestTuft = ellipsoid(0.42, 0.38, 0.34, chest, { roughness: 0.82 })
+      chestTuft.position.set(0, 0.18, 0.34)
+      body.add(chestTuft)
+
+      const haunchL = sphere(0.34, cream)
+      haunchL.position.set(-0.48, -0.12, -0.12)
+      const haunchR = sphere(0.34, cream)
+      haunchR.position.set(0.48, -0.12, -0.12)
+      body.add(haunchL, haunchR)
+
+      const head = new THREE.Group()
+      head.position.set(0, 0.72, 0.12)
+      body.add(head)
+
+      const skull = ellipsoid(0.72, 0.62, 0.62, cream, { roughness: 0.76 })
+      head.add(skull)
+
+      const faceMask = ellipsoid(0.38, 0.3, 0.3, point, { roughness: 0.74 })
+      faceMask.position.set(0, -0.16, 0.36)
+      head.add(faceMask)
+
+      const maskTop = ellipsoid(0.22, 0.18, 0.18, point, { roughness: 0.74 })
+      maskTop.position.set(0, 0.02, 0.42)
+      head.add(maskTop)
+
+      const muzzle = ellipsoid(0.26, 0.19, 0.2, 0xf7efe3, { roughness: 0.7 })
+      muzzle.position.set(0, -0.2, 0.52)
+      head.add(muzzle)
+
+      const nose = makeNose(pink, 0.1, 0.07)
+      nose.position.set(0, -0.12, 0.7)
+      head.add(nose)
+
+      const mouthL = ellipsoid(0.07, 0.03, 0.03, 0x5a463c, { roughness: 0.5 })
+      mouthL.position.set(-0.07, -0.22, 0.64)
+      mouthL.rotation.z = 0.35
+      const mouthR = mouthL.clone()
+      mouthR.position.x = 0.07
+      mouthR.rotation.z = -0.35
+      head.add(mouthL, mouthR)
+
+      const eyeL = makeEye(true, { color: 0x5db7ff, size: 0.17 })
+      eyeL.position.set(-0.28, 0.08, 0.52)
+      const eyeR = makeEye(false, { color: 0x5db7ff, size: 0.17 })
+      eyeR.position.set(0.28, 0.08, 0.52)
+      head.add(eyeL, eyeR)
+
+      const browL = ellipsoid(0.12, 0.035, 0.03, pointDark, { roughness: 0.7 })
+      browL.position.set(-0.28, 0.28, 0.52)
+      browL.rotation.z = 0.15
+      const browR = browL.clone()
+      browR.position.x = 0.28
+      browR.rotation.z = -0.15
+      head.add(browL, browR)
+
+      function ear(side) {
+        const g = new THREE.Group()
+        const outer = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.55, 3), mat(point))
+        outer.castShadow = true
+        outer.rotation.x = -0.1
+        outer.rotation.z = side * 0.22
+        const inner = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.38, 3), mat(pink, { roughness: 0.55 }))
+        inner.position.set(side * -0.02, -0.05, 0.1)
+        inner.rotation.copy(outer.rotation)
+        const fluff = sphere(0.17, cream)
+        fluff.position.set(side * -0.05, -0.2, 0.05)
+        g.add(outer, inner, fluff)
+        g.position.set(side * 0.5, 0.56, -0.04)
+        return g
+      }
+      const earL = ear(-1)
+      const earR = ear(1)
+      head.add(earL, earR)
+
+      const cheekL = sphere(0.18, cream)
+      cheekL.position.set(-0.42, -0.08, 0.42)
+      const cheekR = sphere(0.18, cream)
+      cheekR.position.set(0.42, -0.08, 0.42)
+      head.add(cheekL, cheekR)
+
+      function paw(side, z = 0.28) {
+        const g = new THREE.Group()
+        const upper = ellipsoid(0.16, 0.18, 0.16, cream)
+        upper.position.y = -0.05
+        const lower = ellipsoid(0.18, 0.13, 0.22, point)
+        lower.position.set(0, -0.28, 0.08)
+        g.add(upper, lower)
+        g.position.set(side * 0.34, -0.55, z)
+        return g
+      }
+      const pawFL = paw(-1, 0.32)
+      const pawFR = paw(1, 0.32)
+      const pawBL = paw(-1, -0.18)
+      const pawBR = paw(1, -0.18)
+      body.add(pawFL, pawFR, pawBL, pawBR)
+
+      const tail = new THREE.Group()
+      tail.position.set(0, -0.05, -0.55)
+      const tailBase = ellipsoid(0.18, 0.18, 0.35, point)
+      tailBase.rotation.x = -0.9
+      tailBase.position.set(0, 0.18, -0.18)
+      const tailMid = ellipsoid(0.16, 0.16, 0.38, point)
+      tailMid.rotation.x = -1.25
+      tailMid.position.set(0, 0.38, -0.38)
+      const tailTip = ellipsoid(0.14, 0.14, 0.28, cream)
+      tailTip.rotation.x = -1.5
+      tailTip.position.set(0, 0.55, -0.55)
+      tail.add(tailBase, tailMid, tailTip)
+      body.add(tail)
+
+      const whiskerMat = mat(0xf6f6f6, { roughness: 0.32, emissive: 0xffffff, emissiveIntensity: 0.08 })
+      for (const side of [-1, 1]) {
+        for (let i = 0; i < 3; i++) {
+          const w = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.0025, 0.34, 6), whiskerMat)
+          w.rotation.z = side * (Math.PI / 2 + 0.18 - i * 0.1)
+          w.rotation.y = side * 0.18
+          w.position.set(side * 0.32, -0.18 - i * 0.035, 0.58)
+          head.add(w)
+        }
+      }
+
+      root.userData = {
+        kind: 'ragdoll',
+        body,
+        head,
+        earL,
+        earR,
+        tail,
+        eyeL,
+        eyeR,
+        paws: [pawFL, pawFR, pawBL, pawBR],
+        baseHeadY: head.position.y
+      }
+      return root
+    }
+
+    function createMalamute() {
+      const root = new THREE.Group()
+      const body = new THREE.Group()
+      root.add(body)
+
+      const dark = 0x343b48
+      const darkSoft = 0x454e5d
+      const white = 0xf2f4f7
+      const cream = 0xe7e9ee
+      const nose = 0x1a1d22
+      const tongue = 0xf08a9a
+      const amber = 0xc9894a
+
+      const torso = ellipsoid(0.8, 0.7, 0.66, darkSoft, { roughness: 0.82 })
+      torso.position.set(0, 0.0, 0)
+      body.add(torso)
+
+      const belly = ellipsoid(0.62, 0.55, 0.54, white, { roughness: 0.84 })
+      belly.position.set(0, -0.16, 0.16)
+      body.add(belly)
+
+      const ruff = ellipsoid(0.62, 0.55, 0.42, white, { roughness: 0.86 })
+      ruff.position.set(0, 0.18, 0.4)
+      body.add(ruff)
+
+      const neck = ellipsoid(0.55, 0.42, 0.42, white, { roughness: 0.84 })
+      neck.position.set(0, 0.42, 0.22)
+      body.add(neck)
+
+      const shoulderL = sphere(0.38, darkSoft)
+      shoulderL.position.set(-0.52, 0.05, 0.1)
+      const shoulderR = sphere(0.38, darkSoft)
+      shoulderR.position.set(0.52, 0.05, 0.1)
+      body.add(shoulderL, shoulderR)
+
+      const head = new THREE.Group()
+      head.position.set(0, 0.86, 0.2)
+      body.add(head)
+
+      const skull = ellipsoid(0.78, 0.68, 0.7, darkSoft, { roughness: 0.8 })
+      head.add(skull)
+
+      const faceWhite = ellipsoid(0.62, 0.55, 0.48, white, { roughness: 0.82 })
+      faceWhite.position.set(0, -0.12, 0.28)
+      head.add(faceWhite)
+
+      const blaze = ellipsoid(0.16, 0.42, 0.3, white, { roughness: 0.82 })
+      blaze.position.set(0, 0.05, 0.34)
+      head.add(blaze)
+
+      const maskL = ellipsoid(0.3, 0.28, 0.3, dark, { roughness: 0.78 })
+      maskL.position.set(-0.36, 0.08, 0.32)
+      const maskR = ellipsoid(0.3, 0.28, 0.3, dark, { roughness: 0.78 })
+      maskR.position.set(0.36, 0.08, 0.32)
+      head.add(maskL, maskR)
+
+      const cap = ellipsoid(0.6, 0.34, 0.5, dark, { roughness: 0.8 })
+      cap.position.set(0, 0.3, 0.08)
+      head.add(cap)
+
+      const muzzle = ellipsoid(0.32, 0.24, 0.3, white, { roughness: 0.78 })
+      muzzle.position.set(0, -0.22, 0.58)
+      head.add(muzzle)
+
+      const noseM = ellipsoid(0.13, 0.1, 0.09, nose, { roughness: 0.4 })
+      noseM.position.set(0, -0.14, 0.84)
+      head.add(noseM)
+
+      const mouth = ellipsoid(0.1, 0.035, 0.035, 0x2a2f38, { roughness: 0.5 })
+      mouth.position.set(0, -0.32, 0.78)
+      head.add(mouth)
+
+      const tongueM = ellipsoid(0.11, 0.05, 0.14, tongue, { roughness: 0.45 })
+      tongueM.position.set(0, -0.38, 0.84)
+      tongueM.rotation.x = 0.4
+      head.add(tongueM)
+
+      const eyeL = makeEye(true, { color: amber, size: 0.155 })
+      eyeL.position.set(-0.32, 0.1, 0.56)
+      const eyeR = makeEye(false, { color: amber, size: 0.155 })
+      eyeR.position.set(0.32, 0.1, 0.56)
+      head.add(eyeL, eyeR)
+
+      const browL = ellipsoid(0.15, 0.045, 0.035, white, { roughness: 0.72 })
+      browL.position.set(-0.32, 0.32, 0.54)
+      browL.rotation.z = 0.18
+      const browR = browL.clone()
+      browR.position.x = 0.32
+      browR.rotation.z = -0.18
+      head.add(browL, browR)
+
+      function ear(side) {
+        const g = new THREE.Group()
+        const outer = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.62, 3), mat(dark))
+        outer.castShadow = true
+        outer.rotation.x = -0.04
+        outer.rotation.z = side * 0.16
+        const inner = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.44, 3), mat(cream, { roughness: 0.62 }))
+        inner.position.set(side * -0.01, -0.07, 0.1)
+        inner.rotation.copy(outer.rotation)
+        const fluff = sphere(0.17, white)
+        fluff.position.set(side * -0.02, -0.26, 0.04)
+        g.add(outer, inner, fluff)
+        g.position.set(side * 0.46, 0.7, -0.02)
+        return g
+      }
+      const earL = ear(-1)
+      const earR = ear(1)
+      head.add(earL, earR)
+
+      const cheekL = sphere(0.24, white)
+      cheekL.position.set(-0.48, -0.12, 0.42)
+      const cheekR = sphere(0.24, white)
+      cheekR.position.set(0.48, -0.12, 0.42)
+      head.add(cheekL, cheekR)
+
+      const sideFluffL = sphere(0.2, cream)
+      sideFluffL.position.set(-0.62, 0.12, 0.1)
+      const sideFluffR = sphere(0.2, cream)
+      sideFluffR.position.set(0.62, 0.12, 0.1)
+      head.add(sideFluffL, sideFluffR)
+
+      function paw(side, z, upperColor) {
+        const g = new THREE.Group()
+        const upper = ellipsoid(0.18, 0.22, 0.18, upperColor)
+        upper.position.y = -0.02
+        const lower = ellipsoid(0.2, 0.15, 0.26, white)
+        lower.position.set(0, -0.32, 0.12)
+        const toeL = sphere(0.07, white)
+        toeL.position.set(-0.1, -0.38, 0.24)
+        const toeR = sphere(0.07, white)
+        toeR.position.set(0.1, -0.38, 0.24)
+        g.add(upper, lower, toeL, toeR)
+        g.position.set(side * 0.38, -0.6, z)
+        return g
+      }
+      const pawFL = paw(-1, 0.38, white)
+      const pawFR = paw(1, 0.38, white)
+      const pawBL = paw(-1, -0.14, darkSoft)
+      const pawBR = paw(1, -0.14, darkSoft)
+      body.add(pawFL, pawFR, pawBL, pawBR)
+
+      const tail = new THREE.Group()
+      tail.position.set(0, 0.1, -0.6)
+      const t1 = ellipsoid(0.22, 0.22, 0.34, dark)
+      t1.rotation.x = -0.6
+      t1.position.set(0, 0.1, -0.1)
+      const t2 = ellipsoid(0.2, 0.2, 0.38, darkSoft)
+      t2.rotation.x = -1.05
+      t2.position.set(0, 0.34, -0.26)
+      const t3 = ellipsoid(0.18, 0.18, 0.34, white)
+      t3.rotation.x = -1.45
+      t3.position.set(0, 0.52, -0.4)
+      const t4 = sphere(0.16, white)
+      t4.position.set(0, 0.62, -0.5)
+      tail.add(t1, t2, t3, t4)
+      body.add(tail)
+
+      root.userData = {
+        kind: 'malamute',
+        body,
+        head,
+        earL,
+        earR,
+        tail,
+        eyeL,
+        eyeR,
+        paws: [pawFL, pawFR, pawBL, pawBR],
+        baseHeadY: head.position.y
+      }
+      return root
+    }
+
+    const pets = {
+      ragdoll: {
+        name: '米米',
+        tag: '布偶猫 · 蓝眼睛 · 重点色',
+        object: createRagdoll()
+      },
+      malamute: {
+        name: '雪球',
+        tag: '阿拉斯加 · 黑白双层毛 · 蓬松尾巴',
+        object: createMalamute()
+      }
+    }
+
+    let currentPet = 'ragdoll'
+    let currentState = 'idle'
+    let petRoot = null
+    let t = 0
+    let happyTimer = 0
+    let blinkTimer = 2.2
+    let blink = 0
+    let pointer = new THREE.Vector2(0, 0)
+    let pointerTarget = new THREE.Vector2(0, 0)
+
+    const stateLabels = {
+      idle: '待机中',
+      listening: '正在听你说话…',
+      typing: '键盘哒哒哒…',
+      happy: '好开心！'
+    }
+
+    function mountPet(key) {
+      if (petRoot) {
+        scene.remove(petRoot)
+      }
+      currentPet = key
+      petRoot = pets[key].object
+      petRoot.position.set(0, 0, 0)
+      petRoot.rotation.set(0, 0, 0)
+      scene.add(petRoot)
+
+      document.getElementById('pet-name').textContent = pets[key].name
+      document.getElementById('pet-tag').textContent = pets[key].tag
+
+      document.querySelectorAll('#pet-switch button').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.pet === key)
+      })
+    }
+
+    function setState(state) {
+      currentState = state
+      document.getElementById('pet-state').textContent = stateLabels[state] || state
+      document.querySelectorAll('#state-switch button').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.state === state)
+      })
+      if (state === 'happy') {
+        happyTimer = 2.8
+      }
+    }
+
+    function animatePet(dt) {
+      if (!petRoot) return
+      const u = petRoot.userData
+      t += dt
+
+      const breath = Math.sin(t * 2.1) * 0.018
+      u.body.scale.set(1 + breath * 0.35, 1 + breath, 1 + breath * 0.35)
+
+      let headTilt = Math.sin(t * 0.9) * 0.05
+      let headY = u.baseHeadY
+      let earPerk = 0
+      let tailSpeed = 1
+      let tailAmp = 0.18
+      let bounce = 0
+      let spin = 0
+
+      if (currentState === 'listening') {
+        earPerk = 0.35
+        headTilt += 0.22 + Math.sin(t * 1.6) * 0.04
+        tailAmp = 0.12
+        bounce = Math.sin(t * 2.4) * 0.03
+      } else if (currentState === 'typing') {
+        earPerk = 0.12
+        tailSpeed = 2.8
+        tailAmp = 0.28
+        headTilt += Math.sin(t * 7) * 0.03
+        u.paws[0].rotation.x = Math.sin(t * 9) * 0.25
+        u.paws[1].rotation.x = Math.sin(t * 9 + Math.PI) * 0.25
+      } else {
+        u.paws[0].rotation.x *= 0.9
+        u.paws[1].rotation.x *= 0.9
+      }
+
+      if (happyTimer > 0) {
+        happyTimer -= dt
+        bounce = Math.abs(Math.sin(t * 8)) * 0.12
+        spin = t * 2.2
+        tailAmp = 0.4
+        tailSpeed = 4
+        earPerk = 0.4
+      }
+
+      u.head.rotation.z = THREE.MathUtils.lerp(u.head.rotation.z, headTilt, 0.1)
+      u.head.rotation.y = THREE.MathUtils.lerp(u.head.rotation.y, pointer.x * 0.35, 0.08)
+      u.head.rotation.x = THREE.MathUtils.lerp(u.head.rotation.x, -pointer.y * 0.2, 0.08)
+      u.head.position.y = u.baseHeadY + bounce * 0.4
+
+      u.earL.rotation.x = THREE.MathUtils.lerp(u.earL.rotation.x, -earPerk, 0.12)
+      u.earR.rotation.x = THREE.MathUtils.lerp(u.earR.rotation.x, -earPerk, 0.12)
+      u.earL.rotation.z = THREE.MathUtils.lerp(u.earL.rotation.z, 0.08 + earPerk * 0.15, 0.1)
+      u.earR.rotation.z = THREE.MathUtils.lerp(u.earR.rotation.z, -0.08 - earPerk * 0.15, 0.1)
+
+      u.tail.rotation.y = Math.sin(t * 2.2 * tailSpeed) * tailAmp
+      u.tail.rotation.x = Math.sin(t * 1.7 * tailSpeed) * tailAmp * 0.35
+
+      petRoot.position.y = bounce
+      petRoot.rotation.y = spin
+
+      // blink
+      blinkTimer -= dt
+      if (blinkTimer <= 0) {
+        blink = 1
+        blinkTimer = 2 + Math.random() * 3.5
+      }
+      if (blink > 0) {
+        blink = Math.max(0, blink - dt * 8)
+        const s = 1 - Math.sin((1 - blink) * Math.PI) * 0.85
+        u.eyeL.scale.y = s
+        u.eyeR.scale.y = s
+      } else {
+        u.eyeL.scale.y = THREE.MathUtils.lerp(u.eyeL.scale.y, 1, 0.2)
+        u.eyeR.scale.y = THREE.MathUtils.lerp(u.eyeR.scale.y, 1, 0.2)
+      }
+    }
+
+    function onResize() {
+      const w = window.innerWidth
+      const h = window.innerHeight
+      camera.aspect = w / h
+      camera.updateProjectionMatrix()
+      renderer.setSize(w, h)
+    }
+    window.addEventListener('resize', onResize)
+
+    window.addEventListener('pointermove', (e) => {
+      pointerTarget.x = (e.clientX / window.innerWidth) * 2 - 1
+      pointerTarget.y = (e.clientY / window.innerHeight) * 2 - 1
+    })
+
+    window.addEventListener('pointerdown', (e) => {
+      if (e.target === canvas) {
+        setState('happy')
+      }
+    })
+
+    document.querySelectorAll('#pet-switch button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        mountPet(btn.dataset.pet)
+      })
+    })
+
+    document.querySelectorAll('#state-switch button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setState(btn.dataset.state)
+      })
+    })
+
+    mountPet('ragdoll')
+    setState('idle')
+
+    let last = performance.now()
+    function frame(now) {
+      const dt = Math.min(0.05, (now - last) / 1000)
+      last = now
+
+      pointer.lerp(pointerTarget, 0.08)
+      animatePet(dt)
+
+      camera.position.x = THREE.MathUtils.lerp(camera.position.x, pointer.x * 0.28, 0.04)
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, 1.25 + pointer.y * -0.14, 0.04)
+      camera.lookAt(0, 0.35, 0)
+
+      renderer.render(scene, camera)
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  </script>
+</body>
+</html>

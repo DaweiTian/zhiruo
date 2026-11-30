@@ -73,73 +73,94 @@
       inset: 0;
       display: grid;
       place-items: center;
-      padding-bottom: 80px;
-      pointer-events: none;
+      padding-bottom: 120px;
     }
 
     .pet-wrap {
       position: relative;
-      width: min(520px, 72vw);
-      height: min(560px, 72vh);
+      width: min(560px, 78vw);
+      height: min(560px, 68vh);
       display: grid;
       place-items: end center;
+      cursor: pointer;
     }
 
     .glow {
       position: absolute;
       width: 55%;
-      height: 18%;
-      bottom: 6%;
+      height: 16%;
+      bottom: 4%;
       border-radius: 50%;
-      background: radial-gradient(ellipse, rgba(143, 188, 116, 0.22), transparent 70%);
+      background: radial-gradient(ellipse, rgba(143, 188, 116, 0.2), transparent 70%);
       filter: blur(8px);
     }
 
-    .pet {
-      position: relative;
+    .pose {
+      position: absolute;
+      bottom: 0;
+      left: 50%;
+      transform: translateX(-50%);
       max-width: 100%;
       max-height: 100%;
+      width: auto;
+      height: auto;
       user-select: none;
       -webkit-user-drag: none;
-      filter: drop-shadow(0 18px 28px rgba(0, 0, 0, 0.45));
-      transform-origin: 50% 90%;
-      animation: idle 3.6s ease-in-out infinite;
+      filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.42));
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.35s ease;
     }
 
-    .pet.hidden { display: none; }
+    .pose.show {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .pose.anim-idle { animation: idle 3.6s ease-in-out infinite; }
+    .pose.anim-sleep { animation: sleep 4.2s ease-in-out infinite; }
+    .pose.anim-stretch { animation: stretch 2.4s ease-in-out infinite; }
+    .pose.anim-jump { animation: jump 0.9s ease-in-out infinite; }
+    .pose.anim-listen { animation: listen 1.8s ease-in-out infinite; }
+    .pose.anim-type { animation: type 0.38s ease-in-out infinite; }
+    .pose.anim-happy { animation: happy 0.9s ease-in-out infinite; }
 
     @keyframes idle {
-      0%, 100% { transform: translateY(0) rotate(0deg) scale(1); }
-      50% { transform: translateY(-10px) rotate(-0.6deg) scale(1.015); }
+      0%, 100% { transform: translateX(-50%) translateY(0) rotate(0deg) scale(1); }
+      50% { transform: translateX(-50%) translateY(-10px) rotate(-0.6deg) scale(1.015); }
     }
 
-    .pet.state-listening {
-      animation: listen 1.8s ease-in-out infinite;
+    @keyframes sleep {
+      0%, 100% { transform: translateX(-50%) translateY(0) scale(1); }
+      50% { transform: translateX(-50%) translateY(-5px) scale(1.02); }
+    }
+
+    @keyframes stretch {
+      0%, 100% { transform: translateX(-50%) translateY(0) scaleX(1); }
+      50% { transform: translateX(-50%) translateY(4px) scaleX(1.03); }
+    }
+
+    @keyframes jump {
+      0%, 100% { transform: translateX(-50%) translateY(0) rotate(0deg) scale(1); }
+      35% { transform: translateX(-50%) translateY(-28px) rotate(-2deg) scale(1.04); }
+      70% { transform: translateX(-50%) translateY(-10px) rotate(1.5deg) scale(1.02); }
     }
 
     @keyframes listen {
-      0%, 100% { transform: translateY(0) rotate(-1.5deg) scale(1.02); }
-      50% { transform: translateY(-14px) rotate(1.5deg) scale(1.04); }
-    }
-
-    .pet.state-typing {
-      animation: type 0.38s ease-in-out infinite;
+      0%, 100% { transform: translateX(-50%) translateY(0) rotate(-1.5deg) scale(1.02); }
+      50% { transform: translateX(-50%) translateY(-14px) rotate(1.5deg) scale(1.04); }
     }
 
     @keyframes type {
-      0%, 100% { transform: translateY(0) rotate(-0.7deg); }
-      50% { transform: translateY(-6px) rotate(0.7deg); }
-    }
-
-    .pet.state-happy {
-      animation: happy 0.9s ease-in-out infinite;
+      0%, 100% { transform: translateX(-50%) translateY(0) rotate(-0.7deg); }
+      50% { transform: translateX(-50%) translateY(-6px) rotate(0.7deg); }
     }
 
     @keyframes happy {
-      0%, 100% { transform: translateY(0) rotate(0deg) scale(1); }
-      25% { transform: translateY(-22px) rotate(-3deg) scale(1.05); }
-      50% { transform: translateY(-6px) rotate(0deg) scale(1.02); }
-      75% { transform: translateY(-18px) rotate(3deg) scale(1.04); }
+      0%, 100% { transform: translateX(-50%) translateY(0) rotate(0deg) scale(1); }
+      25% { transform: translateX(-50%) translateY(-22px) rotate(-3deg) scale(1.05); }
+      50% { transform: translateX(-50%) translateY(-6px) rotate(0deg) scale(1.02); }
+      75% { transform: translateX(-50%) translateY(-18px) rotate(3deg) scale(1.04); }
     }
 
     .hearts {
@@ -165,7 +186,7 @@
     .listen-bars {
       position: absolute;
       left: 50%;
-      top: 8%;
+      top: 6%;
       transform: translateX(-50%);
       display: none;
       gap: 5px;
@@ -197,7 +218,7 @@
       position: absolute;
       left: 24px;
       bottom: 24px;
-      width: min(360px, calc(100vw - 48px));
+      width: min(380px, calc(100vw - 48px));
       padding: 18px;
       border-radius: var(--radius);
       background: var(--panel);
@@ -291,17 +312,16 @@
     <div class="topbar">
       <div class="brand">
         <h1>芷若 · 桌面宠物</h1>
-        <p>2D 插画形象原型 · 布偶猫 / 阿拉斯加</p>
+        <p>2D 插画形象原型 · 待机动作：坐 / 伸懒腰 / 睡 / 跳</p>
       </div>
-      <div class="pill"><span class="dot"></span>插画路线 · 可切换互动状态</div>
+      <div class="pill"><span class="dot"></span>动作已补全 · 可手动或自动播放</div>
     </div>
 
     <div class="stage">
       <div class="pet-wrap" id="pet-wrap">
         <div class="glow"></div>
         <div class="listen-bars" id="listen-bars"><i></i><i></i><i></i><i></i><i></i></div>
-        <img class="pet" id="pet-ragdoll" src="./ragdoll.png" alt="布偶猫米米" />
-        <img class="pet hidden" id="pet-malamute" src="./malamute.png" alt="阿拉斯加雪球" />
+        <!-- poses injected by script -->
         <div class="hearts" id="hearts"></div>
       </div>
     </div>
@@ -313,16 +333,24 @@
         <button data-pet="malamute">阿拉斯加 · 雪球</button>
       </div>
 
+      <h2>待机动作</h2>
+      <div class="row" id="pose-switch">
+        <button data-pose="sit" class="active">坐下</button>
+        <button data-pose="stretch">伸懒腰</button>
+        <button data-pose="sleep">睡觉</button>
+        <button data-pose="jump">跳跳</button>
+        <button data-pose="auto">自动待机</button>
+      </div>
+
       <h2>互动状态</h2>
       <div class="row" id="state-switch">
-        <button data-state="idle" class="active">待机</button>
         <button data-state="listening">语音输入</button>
         <button data-state="typing">键盘敲击</button>
         <button data-state="happy">开心</button>
       </div>
 
       <div class="hint">
-        点一下宠物也会开心冒爱心。后续可接入芷若的会话事件：开始听写时晃尾巴，打字时轻轻点头，识别完成时蹦跶撒花。
+        「自动待机」会按 坐 → 伸懒腰 → 坐 → 打盹 循环。点一下宠物会蹦跶冒爱心。后续可接入会话事件驱动这些动作。
       </div>
     </div>
 
@@ -331,72 +359,148 @@
       <div class="tag" id="pet-tag">布偶猫 · 蓝眼睛 · 重点色</div>
       <div class="state">
         <span class="dot" style="background:#7eb8e8;box-shadow:0 0 10px rgba(126,184,232,.8)"></span>
-        <span id="pet-state">待机中</span>
+        <span id="pet-state">坐下</span>
       </div>
     </div>
   </div>
 
   <script>
-    const pets = {
+    const POSES = {
+      sit: { file: 'sit', label: '坐下', anim: 'idle', minMs: 5200 },
+      stretch: { file: 'stretch', label: '伸懒腰', anim: 'stretch', minMs: 2600 },
+      sleep: { file: 'sleep', label: '睡觉', anim: 'sleep', minMs: 6000 },
+      jump: { file: 'jump', label: '跳跳', anim: 'jump', minMs: 2200 }
+    }
+
+    const PETS = {
       ragdoll: {
-        el: document.getElementById('pet-ragdoll'),
         name: '米米',
-        tag: '布偶猫 · 蓝眼睛 · 重点色'
+        tag: '布偶猫 · 蓝眼睛 · 重点色',
+        src: 'ragdoll'
       },
       malamute: {
-        el: document.getElementById('pet-malamute'),
         name: '雪球',
-        tag: '阿拉斯加 · 黑白双层毛 · 蓬松尾巴'
+        tag: '阿拉斯加 · 黑白双层毛 · 蓬松尾巴',
+        src: 'malamute'
       }
     }
 
-    const stateLabels = {
-      idle: '待机中',
+    const STATE_LABELS = {
       listening: '正在听你说话…',
       typing: '键盘哒哒哒…',
       happy: '好开心！'
     }
 
     let currentPet = 'ragdoll'
-    let currentState = 'idle'
-    let happyTimer = 0
+    let currentPose = 'sit'
+    let mode = 'manual' // manual | auto | listening | typing | happy
+    let autoTimer = null
+    let autoIndex = 0
+    const AUTO_CYCLE = ['sit', 'stretch', 'sit', 'sleep', 'sit', 'jump']
 
+    const wrap = document.getElementById('pet-wrap')
     const heartsBox = document.getElementById('hearts')
     const listenBars = document.getElementById('listen-bars')
 
-    function mountPet(key) {
-      Object.entries(pets).forEach(([k, p]) => {
-        p.el.classList.toggle('hidden', k !== key)
-      })
-      currentPet = key
-      document.getElementById('pet-name').textContent = pets[key].name
-      document.getElementById('pet-tag').textContent = pets[key].tag
-      document.querySelectorAll('#pet-switch button').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.pet === key)
-      })
-      applyState()
+    // build pose image elements for both pets
+    const poseEls = {}
+    for (const [petKey, pet] of Object.entries(PETS)) {
+      poseEls[petKey] = {}
+      for (const [poseKey, pose] of Object.entries(POSES)) {
+        const img = document.createElement('img')
+        const file = pose.file === 'sit' ? pet.src : `${pet.src}-${pose.file}`
+        img.src = `./${file}.png`
+        img.alt = pet.name
+        img.className = 'pose'
+        img.dataset.pet = petKey
+        img.dataset.pose = poseKey
+        wrap.appendChild(img)
+        poseEls[petKey][poseKey] = img
+      }
     }
 
-    function applyState() {
-      const el = pets[currentPet].el
-      el.classList.remove('state-listening', 'state-typing', 'state-happy')
-      if (currentState !== 'idle') {
-        el.classList.add('state-' + currentState)
+    function showPose(petKey, poseKey, animOverride) {
+      for (const [pk, map] of Object.entries(poseEls)) {
+        for (const [poseK, el] of Object.entries(map)) {
+          const on = pk === petKey && poseK === poseKey
+          el.classList.toggle('show', on)
+          el.className = 'pose' + (on ? ' show anim-' + (animOverride || POSES[poseKey].anim) : '')
+        }
       }
-      listenBars.classList.toggle('show', currentState === 'listening')
-      document.getElementById('pet-state').textContent = stateLabels[currentState] || currentState
+      currentPose = poseKey
+    }
+
+    function setPet(petKey) {
+      currentPet = petKey
+      document.getElementById('pet-name').textContent = PETS[petKey].name
+      document.getElementById('pet-tag').textContent = PETS[petKey].tag
+      document.querySelectorAll('#pet-switch button').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.pet === petKey)
+      })
+      showPose(petKey, currentPose)
+    }
+
+    function setPose(poseKey) {
+      stopAuto()
+      mode = 'manual'
+      listenBars.classList.remove('show')
+      document.querySelectorAll('#state-switch button').forEach((btn) => btn.classList.remove('active'))
+      document.querySelectorAll('#pose-switch button').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.pose === poseKey)
+      })
+      showPose(currentPet, poseKey)
+      document.getElementById('pet-state').textContent = POSES[poseKey].label
+    }
+
+    function stopAuto() {
+      if (autoTimer) {
+        clearTimeout(autoTimer)
+        autoTimer = null
+      }
+    }
+
+    function startAuto() {
+      stopAuto()
+      mode = 'auto'
+      autoIndex = 0
+      document.querySelectorAll('#state-switch button').forEach((btn) => btn.classList.remove('active'))
+      document.querySelectorAll('#pose-switch button').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.pose === 'auto')
+      })
+      stepAuto()
+    }
+
+    function stepAuto() {
+      const poseKey = AUTO_CYCLE[autoIndex % AUTO_CYCLE.length]
+      autoIndex++
+      showPose(currentPet, poseKey)
+      document.getElementById('pet-state').textContent =
+        poseKey === 'sit' ? '待机中…' : POSES[poseKey].label
+      autoTimer = setTimeout(stepAuto, POSES[poseKey].minMs)
     }
 
     function setState(state) {
-      currentState = state
+      stopAuto()
+      mode = state
+      document.querySelectorAll('#pose-switch button').forEach((btn) => btn.classList.remove('active'))
       document.querySelectorAll('#state-switch button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.state === state)
       })
-      if (state === 'happy') {
-        happyTimer = 2.2
+
+      if (state === 'listening') {
+        showPose(currentPet, 'sit', 'listen')
+        listenBars.classList.add('show')
+        document.getElementById('pet-state').textContent = STATE_LABELS.listening
+      } else if (state === 'typing') {
+        showPose(currentPet, 'sit', 'type')
+        listenBars.classList.remove('show')
+        document.getElementById('pet-state').textContent = STATE_LABELS.typing
+      } else if (state === 'happy') {
+        showPose(currentPet, 'jump', 'happy')
+        listenBars.classList.remove('show')
+        document.getElementById('pet-state').textContent = STATE_LABELS.happy
         spawnHearts()
       }
-      applyState()
     }
 
     function spawnHearts() {
@@ -407,34 +511,32 @@
         h.textContent = symbols[i % symbols.length]
         h.style.left = 20 + Math.random() * 60 + '%'
         h.style.top = 30 + Math.random() * 35 + '%'
-        h.style.animationDelay = (Math.random() * 0.35) + 's'
+        h.style.animationDelay = Math.random() * 0.35 + 's'
         heartsBox.appendChild(h)
         setTimeout(() => h.remove(), 1800)
       }
     }
 
     document.querySelectorAll('#pet-switch button').forEach((btn) => {
-      btn.addEventListener('click', () => mountPet(btn.dataset.pet))
+      btn.addEventListener('click', () => setPet(btn.dataset.pet))
+    })
+
+    document.querySelectorAll('#pose-switch button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = btn.dataset.pose
+        if (p === 'auto') startAuto()
+        else setPose(p)
+      })
     })
 
     document.querySelectorAll('#state-switch button').forEach((btn) => {
       btn.addEventListener('click', () => setState(btn.dataset.state))
     })
 
-    document.getElementById('pet-wrap').addEventListener('click', () => {
-      setState('happy')
-    })
+    wrap.addEventListener('click', () => setState('happy'))
 
-    setInterval(() => {
-      if (happyTimer > 0) {
-        happyTimer -= 0.5
-        if (happyTimer <= 0 && currentState === 'happy') {
-          setState('idle')
-        }
-      }
-    }, 500)
-
-    mountPet('ragdoll')
+    setPet('ragdoll')
+    showPose('ragdoll', 'sit')
   </script>
 </body>
 </html>

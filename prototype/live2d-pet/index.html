@@ -32,13 +32,15 @@
 
     #app { position: relative; width: 100%; height: 100%; }
 
-    #canvas-holder {
+    #stage {
       position: absolute;
       inset: 0;
       cursor: pointer;
     }
 
-    #canvas-holder canvas {
+    #pet-canvas {
+      position: absolute;
+      inset: 0;
       width: 100% !important;
       height: 100% !important;
     }
@@ -85,7 +87,7 @@
       position: absolute;
       left: 24px;
       bottom: 24px;
-      width: min(380px, calc(100vw - 48px));
+      width: min(400px, calc(100vw - 48px));
       padding: 18px;
       border-radius: var(--radius);
       background: var(--panel);
@@ -94,11 +96,7 @@
       z-index: 5;
     }
 
-    .panel h2 {
-      font-size: 14px;
-      font-weight: 600;
-      margin-bottom: 12px;
-    }
+    .panel h2 { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
 
     .row {
       display: flex;
@@ -198,34 +196,30 @@
 </head>
 <body>
   <div id="app">
-    <div id="canvas-holder"></div>
+    <div id="stage">
+      <canvas id="pet-canvas"></canvas>
+    </div>
 
     <div class="topbar">
       <div class="brand">
         <h1>芷若 · Live2D 桌面宠物</h1>
-        <p>二次元方案 · 会呼吸 · 眼神跟随 · 点触互动</p>
+        <p>二次元方案 · 小猫 / 小狗会动 · 眼神跟随 · 点触互动</p>
       </div>
-      <div class="pill"><span class="dot"></span>Cubism 示例模型 · 可换定制角色</div>
+      <div class="pill"><span class="dot"></span>官方示例模型 · 可换定制角色</div>
     </div>
 
     <div id="toast"></div>
 
     <div class="panel">
-      <h2>表情</h2>
-      <div class="row" id="expr-row">
-        <button data-expr="f00">默认</button>
-        <button data-expr="f01">开心</button>
-        <button data-expr="f02">害羞</button>
-        <button data-expr="f03">发呆</button>
-        <button data-expr="f04">惊讶</button>
+      <h2>选择小伙伴</h2>
+      <div class="row" id="model-row">
+        <button data-model="tororo" class="active">白猫 · 山药泥</button>
+        <button data-model="hijiki">黑猫 · 羊栖菜</button>
+        <button data-model="wanko">小狗 · わんころもち</button>
       </div>
 
       <h2>动作</h2>
-      <div class="row" id="motion-row">
-        <button data-motion="Idle">待机呼吸</button>
-        <button data-motion="Tap">打招呼</button>
-        <button data-motion="tap_body">点身体</button>
-      </div>
+      <div class="row" id="motion-row"></div>
 
       <h2>视线</h2>
       <div class="row" id="gaze-row">
@@ -234,13 +228,13 @@
       </div>
 
       <div class="hint">
-        移动鼠标，她的眼神会跟着你走；点一点人物会触发脸部/身体反应。这是 Live2D 官方示例模型「Haru」，用来验证二次元动态效果。
+        移动鼠标，小家伙的眼神会跟着你走；点一点身体会有反应。小猫会掏耳朵、舔爪子，小狗会摇尾巴。Live2D 官方免费示例模型。
       </div>
     </div>
 
     <div class="pet-card">
-      <div class="name">遥 / Haru</div>
-      <div class="tag">Live2D 官方示例 · 网格形变 + 物理骨骼</div>
+      <div class="name" id="pet-name">山药泥 / Tororo</div>
+      <div class="tag" id="pet-tag">Live2D 官方示例 · 白猫</div>
       <div class="state">
         <span class="dot"></span>
         <span id="pet-state">待机中…</span>
@@ -249,23 +243,150 @@
   </div>
 
   <script src="./vendor/live2dcubismcore.min.js"></script>
-  <script src="./vendor/pixi.min.js"></script>
-  <script src="./vendor/cubism4.min.js"></script>
   <script>
-    const holder = document.getElementById('canvas-holder')
+    // 兼容垫片：新版 Cubism Core 的 csmGetMocVersion(moc, mocBytes)
+    // 与 live2d-renderer 旧调用 csmGetMocVersion(mocBytes) 对不上，这里两头都支持。
+    (function fixCubismCoreApi() {
+      var Core = window.Live2DCubismCore
+      if (!Core || !Core.Version) return
+      var orig = Core.Version.csmGetMocVersion
+      Core.Version.csmGetMocVersion = function (a, b) {
+        if (a && a._ptr !== undefined && b && typeof b.byteLength === 'number') {
+          return orig.call(Core.Version, a, b)
+        }
+        if (a && typeof a.byteLength === 'number') {
+          try {
+            var moc = Core.Moc.fromArrayBuffer(a)
+            var v = moc && moc._ptr ? orig.call(Core.Version, moc, a) : 3
+            if (moc && moc._release) moc._release()
+            return v
+          } catch (e) {
+            return 3
+          }
+        }
+        return 3
+      }
+
+      // 新版 Framework 需要 model.offscreens 与 drawables.blendModes/indices（Cubism 5.3），
+      // 旧 Core 没有则补空实现 / 扇形三角化索引。
+      if (Core.Model && Core.Model.fromMoc) {
+        var origFromMoc = Core.Model.fromMoc
+        Core.Model.fromMoc = function (moc) {
+          var m = origFromMoc.call(this, moc)
+          if (!m) return m
+
+          if (!m.offscreens) {
+            var empty = new Float32Array(0)
+            m.offscreens = {
+              count: 0,
+              constantFlags: new Uint8Array(0),
+              dynamicFlags: new Uint8Array(0),
+              multiplyColors: empty,
+              screenColors: empty,
+              opacities: empty,
+              masks: new Uint32Array(0),
+              maskCounts: new Int32Array(0),
+              blendModes: new Uint32Array(0),
+              ownerIndices: new Int32Array(0)
+            }
+          }
+
+          var d = m.drawables
+          if (d && !d.blendModes) {
+            d.blendModes = new Uint32Array(d.count)
+          }
+          if (d && !d.indices) {
+            var list = new Array(d.count)
+            for (var i = 0; i < d.count; i++) {
+              var vc = d.vertexCounts ? d.vertexCounts[i] : 0
+              if (vc >= 3) {
+                var idx = new Uint16Array((vc - 2) * 3)
+                for (var t = 0; t < vc - 2; t++) {
+                  idx[t * 3] = 0
+                  idx[t * 3 + 1] = t + 1
+                  idx[t * 3 + 2] = t + 2
+                }
+                list[i] = idx
+              } else {
+                list[i] = new Uint16Array(0)
+              }
+            }
+            d.indices = list
+          }
+          if (d && typeof d.resetDynamicFlags !== 'function') {
+            d.resetDynamicFlags = function () {
+              if (d.dynamicFlags && d.dynamicFlags.fill) d.dynamicFlags.fill(0)
+            }
+          }
+          if (d && typeof m.getRenderOrders !== 'function') {
+            m.getRenderOrders = function () { return d.renderOrders }
+          }
+          if (d && typeof m.getDrawOrders !== 'function') {
+            m.getDrawOrders = function () { return d.drawOrders }
+          }
+          return m
+        }
+      }
+    })()
+  </script>
+  <script src="./vendor/live2d-renderer.bundle.js"></script>
+  <script>
+    const MODELS = {
+      tororo: {
+        name: '山药泥 / Tororo',
+        tag: 'Live2D 官方示例 · 白猫',
+        path: './models/tororo/tororo.model3.json',
+        scale: 1.1,
+        y: 0.15,
+        motions: [
+          { label: '待机', group: 'Idle' },
+          { label: '戳一戳', group: 'Tap' },
+          { label: '向上撩', group: 'FlickUp' },
+          { label: '向下撩', group: 'FlickDown' },
+          { label: '摸一摸', group: 'Flick' }
+        ]
+      },
+      hijiki: {
+        name: '羊栖菜 / Hijiki',
+        tag: 'Live2D 官方示例 · 黑猫',
+        path: './models/hijiki/hijiki.model3.json',
+        scale: 1.1,
+        y: 0.15,
+        motions: [
+          { label: '待机', group: 'Idle' },
+          { label: '戳一戳', group: 'Tap' },
+          { label: '向上撩', group: 'FlickUp' },
+          { label: '向下撩', group: 'FlickDown' },
+          { label: '摸一摸', group: 'Flick' }
+        ]
+      },
+      wanko: {
+        name: 'わんころもち / Wanko',
+        tag: 'Live2D 官方示例 · 小狗',
+        path: './models/wanko/wanko_touch.model3.json',
+        scale: 1.15,
+        y: 0.1,
+        motions: [
+          { label: '待机', group: 'Idle' },
+          { label: '戳一戳', group: 'Tap' },
+          { label: '摇一摇', group: 'Shake' },
+          { label: '被摸摸', group: 'Flick' },
+          { label: '跳起来', group: 'FlickUp' }
+        ]
+      }
+    }
+
+    const PRIORITY_NORMAL = 2
+    const PRIORITY_FORCE = 3
+
+    const canvas = document.getElementById('pet-canvas')
     const toastEl = document.getElementById('toast')
     const stateEl = document.getElementById('pet-state')
-
-    const app = new PIXI.Application({
-      resizeTo: window,
-      backgroundAlpha: 0,
-      antialias: true,
-      autoDensity: true,
-      resolution: Math.min(window.devicePixelRatio || 1, 2)
-    })
-    holder.appendChild(app.view)
+    const Renderer = window.Live2DRenderer
+    const Live2DCubismModel = Renderer.Live2DCubismModel || Renderer.default
 
     let model = null
+    let currentKey = 'tororo'
     let gazeOn = true
     let toastTimer = null
 
@@ -277,102 +398,127 @@
       toastTimer = setTimeout(() => toastEl.classList.remove('show'), 1600)
     }
 
-    function fitModel() {
-      if (!model) return
-      const w = app.screen.width
-      const h = app.screen.height
-      const scale = Math.min(w / model.internalModel.width, h / model.internalModel.height) * 0.92
-      model.scale.set(scale)
-      model.position.set(w * 0.56, h * 0.92)
-      model.anchor.set(0.5, 1)
+    function resizeCanvas() {
+      const w = Math.floor(window.innerWidth)
+      const h = Math.floor(window.innerHeight)
+      if (canvas.width !== w) canvas.width = w
+      if (canvas.height !== h) canvas.height = h
     }
 
-    async function boot() {
-      try {
-        model = await PIXI.live2d.Live2DModel.from('./models/haru/haru_greeter_t03.model3.json', {
-          autoInteract: true,
-          autoUpdate: true
-        })
-
-        app.stage.addChild(model)
-        fitModel()
-        window.addEventListener('resize', fitModel)
-
-        // mouse gaze
-        window.addEventListener('pointermove', (e) => {
-          if (!model || !gazeOn) return
-          const rect = app.view.getBoundingClientRect()
-          model.focus(e.clientX - rect.left, e.clientY - rect.top)
-        })
-
-        // tap / hit areas
-        model.on('hit', (hitAreas) => {
-          const names = Array.isArray(hitAreas) ? hitAreas : [hitAreas]
-          const joined = names.join(',')
-          if (joined.includes('face') || joined.includes('Head') || joined.includes('head')) {
-            toast('脸被戳了戳～')
-            try { model.motion('Tap') } catch (_) {}
-          } else if (joined.includes('body') || joined.includes('Body')) {
-            toast('晃了晃身体～')
-            try { model.motion('Tap') } catch (_) {}
-          } else {
-            toast('戳了一下～')
-            try { model.motion('Tap') } catch (_) {}
+    function renderMotionButtons() {
+      const cfg = MODELS[currentKey]
+      const row = document.getElementById('motion-row')
+      row.innerHTML = ''
+      cfg.motions.forEach((m, i) => {
+        const btn = document.createElement('button')
+        btn.textContent = m.label
+        if (i === 0) btn.classList.add('active')
+        btn.addEventListener('click', () => {
+          if (!model) return
+          row.querySelectorAll('button').forEach((b) => b.classList.remove('active'))
+          btn.classList.add('active')
+          try {
+            if (m.group === 'Idle') {
+              model.startRandomMotion('Idle', PRIORITY_NORMAL)
+            } else {
+              model.startMotion(m.group, 0, PRIORITY_FORCE)
+            }
+            toast('动作：' + m.label)
+          } catch (e) {
+            toast('动作触发失败：' + (e && e.message))
           }
         })
+        row.appendChild(btn)
+      })
+    }
 
-        toast('Live2D 已就绪')
+    async function loadModel(key) {
+      const cfg = MODELS[key]
+      if (!cfg || !Live2DCubismModel) return
+
+      currentKey = key
+      document.getElementById('pet-name').textContent = cfg.name
+      document.getElementById('pet-tag').textContent = cfg.tag
+      document.querySelectorAll('#model-row button').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.model === key)
+      })
+
+      resizeCanvas()
+
+      if (model) {
+        try { model.destroy && model.destroy() } catch (_) {}
+        model = null
+      }
+
+      try {
+        model = new Live2DCubismModel(canvas, {
+          autoAnimate: true,
+          autoInteraction: true,
+          tapInteraction: true,
+          randomMotion: true,
+          keepAspect: true,
+          cubismCorePath: './vendor/live2dcubismcore.min.js',
+          scale: cfg.scale || 1,
+          x: 0.5,
+          y: cfg.y || 0.15,
+          enablePan: false,
+          zoomEnabled: false,
+          doubleClickReset: false
+        })
+
+        await model.load(cfg.path)
+
+        model.on('hit', (hitAreas, x, y) => {
+          toast('被戳了一下～')
+          try { model.startMotion('Tap', 0, PRIORITY_FORCE) } catch (_) {}
+        })
+
+        renderMotionButtons()
+        toast('已切换：' + cfg.name)
       } catch (err) {
         console.error(err)
-        toast('模型加载失败：' + err.message)
+        toast('模型加载失败：' + (err && err.message))
       }
     }
 
-    // expression buttons
-    document.querySelectorAll('#expr-row button').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (!model) return
-        document.querySelectorAll('#expr-row button').forEach((b) => b.classList.remove('active'))
-        btn.classList.add('active')
-        try {
-          model.expression(btn.dataset.expr)
-          toast('表情：' + btn.textContent)
-        } catch (e) {
-          toast('表情切换失败')
-        }
-      })
+    window.addEventListener('resize', () => {
+      resizeCanvas()
+      if (model && model.needsResize !== undefined) model.needsResize = true
     })
 
-    // motion buttons
-    document.querySelectorAll('#motion-row button').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (!model) return
-        document.querySelectorAll('#motion-row button').forEach((b) => b.classList.remove('active'))
-        btn.classList.add('active')
-        try {
-          const group = btn.dataset.motion
-          model.motion(group)
-          toast('动作：' + btn.textContent)
-        } catch (e) {
-          toast('动作触发失败')
+    window.addEventListener('pointermove', (e) => {
+      if (!model || !gazeOn) return
+      try {
+        const nx = (e.clientX / window.innerWidth) * 2 - 1
+        const ny = (e.clientY / window.innerHeight) * 2 - 1
+        if (model.dragX !== undefined) {
+          model.dragX = nx
+          model.dragY = ny
+        } else if (model.model && model.model.setDragging) {
+          model.model.setDragging(nx, ny)
         }
-      })
+      } catch (_) {}
     })
 
-    // gaze toggle
+    document.querySelectorAll('#model-row button').forEach((btn) => {
+      btn.addEventListener('click', () => loadModel(btn.dataset.model))
+    })
+
     document.querySelectorAll('#gaze-row button').forEach((btn) => {
       btn.addEventListener('click', () => {
         gazeOn = btn.dataset.gaze === 'on'
         document.querySelectorAll('#gaze-row button').forEach((b) => b.classList.remove('active'))
         btn.classList.add('active')
-        if (!gazeOn && model) {
-          try { model.focus(0, 0) } catch (_) {}
+        if (!gazeOn && model && model.dragX !== undefined) {
+          model.dragX = 0
+          model.dragY = 0
         }
         toast(gazeOn ? '视线跟随已开启' : '视线跟随已关闭')
       })
     })
 
-    boot()
+    resizeCanvas()
+    loadModel('tororo')
   </script>
 </body>
 </html>

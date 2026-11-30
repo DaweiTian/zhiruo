@@ -63,3 +63,7 @@ tauri-*.png
 .playwright-cli/
 .playwright-mcp/
 output/
+
+# Live2D 原型原始素材（zip / cmo3 工程，runtime 已拷入 models/）
+prototype/live2d-pet/downloads/
+

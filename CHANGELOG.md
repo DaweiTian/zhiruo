@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.20.0](https://github.com/DaweiTian/zhiruo/compare/v0.19.8...v0.20.0) (2026-12-02)
+
+体验优化批次：失败要能被看见、设置页右栏可见、细节优雅、预防性提示。
+
+### Features
+
+- **ux:** 胶囊反馈通道泛化（`capsule-hint` / `hint` / `capsule-nudge`）——缺 API Key、热键回退走待机胶囊软提示，应用内按 PTT 给中性引导 toast，处理中重复触发 PTT 徽章轻闪，不再像热键失灵 ([84eb3fa](https://github.com/DaweiTian/zhiruo/commit/84eb3fa25a37c4b29e048a92ce66d0b077917ab3))
+- **ux:** 成功闪现带降级提示（note）——润色 / 翻译 / 注入失败不再静默回退，琥珀文案顶替正文说明发生了什么，全文挂 title ([84eb3fa](https://github.com/DaweiTian/zhiruo/commit/84eb3fa25a37c4b29e048a92ce66d0b077917ab3))
+- **ux:** 托盘菜单按界面语言本地化（打开芷若 / 设置 / 开机自启 / 显示悬浮胶囊 / 退出），就地 set_text 不重建菜单、勾选态不丢 ([84eb3fa](https://github.com/DaweiTian/zhiruo/commit/84eb3fa25a37c4b29e048a92ce66d0b077917ab3))
+- **ux:** 历史删除 / 清空统一走样式化 Dialog 确认（单条带正文预览，替换原生 window.confirm 与无确认直删两套策略）；历史行可键盘激活（Enter/Space），动作按钮 focus-within 显形 ([84eb3fa](https://github.com/DaweiTian/zhiruo/commit/84eb3fa25a37c4b29e048a92ce66d0b077917ab3))
+
+### Bug Fixes
+
+- **ux:** 错误态停留 1.2s → 6s、文案改两行显示——PTT 场景用户对着别的应用说话，胶囊常是唯一反馈面，一闪即逝等于没提示 ([84eb3fa](https://github.com/DaweiTian/zhiruo/commit/84eb3fa25a37c4b29e048a92ce66d0b077917ab3))
+- **ux:** API Key 改会话启动预检——此前松手 stop 才查，说完整段才报错、音频白丢 ([84eb3fa](https://github.com/DaweiTian/zhiruo/commit/84eb3fa25a37c4b29e048a92ce66d0b077917ab3))
+- **settings:** 右栏断点 xl → lg——主窗固定 1100px，自动保存状态 / 连接体检 / 版本·检查更新永远不可见，保存失败完全静默 ([84eb3fa](https://github.com/DaweiTian/zhiruo/commit/84eb3fa25a37c4b29e048a92ce66d0b077917ab3))
+- **i18n:** 语言快照契约修复——`get_app_language` 回的形状与渲染层 `LanguageSnapshot` 对不上，设置页选语言**完全不生效**（恒按系统语言）；"system" 由渲染层解析后经 `report_resolved_language` 回推托盘 ([84eb3fa](https://github.com/DaweiTian/zhiruo/commit/84eb3fa25a37c4b29e048a92ce66d0b077917ab3))
+- **ux:** 首页加载失败、Hub 复制失败补 toast；HUD 阶段文案省略号统一；本地 ASR 移除后的死文案清理；装饰动画接 prefers-reduced-motion；`--success` / `--warning` / `--success-on-dark` 语义色收敛（原 green-600 与 emerald-400 两套混用） ([84eb3fa](https://github.com/DaweiTian/zhiruo/commit/84eb3fa25a37c4b29e048a92ce66d0b077917ab3))
+
+### Notes
+
+- 桌宠原型试过 3D / 2D 插画 / live2d 三个方向后整体废弃，未随本版发布（提交史里保留了探索痕迹）
+
 ### [0.19.8](https://github.com/DaweiTian/zhiruo/compare/v0.19.7...v0.19.8) (2026-11-28)
 
 面板 WebView 不再空闲销毁 + 保活，根治剪贴板弹窗闪现不起。

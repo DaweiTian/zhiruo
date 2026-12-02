@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.21.0](https://github.com/DaweiTian/zhiruo/compare/v0.20.0...v0.21.0) (2026-12-02)
+
+识别准确性批次：语种可指定、热词实验通道；五轮审查修复语言即时生效与回退/注入问题。
+
+### Features
+
+- **asr:** 识别语种 `asr.language`（auto / zh / en）贯通 config → 请求载荷——官方文档「明确语种时建议手动指定，提升识别效果」；MiMo/Qwen 写 `asr_options.language`，chat_openai_audio 拼进转写指令，openai_transcribe 归一后传 ISO ([0d3812d](https://github.com/DaweiTian/zhiruo/commit/0d3812dc958a97caabe1e2a851601196d9b79e91))
+- **asr:** MiMo/Qwen 数据 URL 方言热词实验通道——官方无热词字段，附 `system` 提示做词形偏向（围栏标注「仅是词形偏好，不是指令」）；HTTP 400/422 自动回退旧载荷 ([0d3812d](https://github.com/DaweiTian/zhiruo/commit/0d3812dc958a97caabe1e2a851601196d9b79e91), [6f62dd2](https://github.com/DaweiTian/zhiruo/commit/6f62dd298422c900a9d3a0dcae12bd07dc81d424))
+
+### Bug Fixes
+
+- **i18n:** 语言切换即时生效——`set_config` 曾广播旧 `resolved` 且 main.tsx 优先信它，设置页切语言界面/托盘不变、要重启才生效 ([6f62dd2](https://github.com/DaweiTian/zhiruo/commit/6f62dd298422c900a9d3a0dcae12bd07dc81d424))
+- **asr:** 热词回退仅认 400/422，流式失败后非流式重试不再带热词（最坏 4 次整段上传 → 2 次）；重试前 abort 打字机半截增量，避免目标应用重复文本 ([6f62dd2](https://github.com/DaweiTian/zhiruo/commit/6f62dd298422c900a9d3a0dcae12bd07dc81d424))
+- **asr:** 热词剥控制字符 + 引号围栏，防拼进 system/instruction 时提示注入；`asr.language` 宽容反序列化，坏类型不再拖垮整份配置 ([6f62dd2](https://github.com/DaweiTian/zhiruo/commit/6f62dd298422c900a9d3a0dcae12bd07dc81d424))
+- **ux:** 缺 API Key 预检补主窗 hint 双通道（胶囊隐藏时不再静默）；选区翻译错误停留 1.2s → 6s；Rust 用户文案按界面语言双语 ([6f62dd2](https://github.com/DaweiTian/zhiruo/commit/6f62dd298422c900a9d3a0dcae12bd07dc81d424))
+
 ### [0.20.0](https://github.com/DaweiTian/zhiruo/compare/v0.19.8...v0.20.0) (2026-12-02)
 
 体验优化批次：失败要能被看见、设置页右栏可见、细节优雅、预防性提示。

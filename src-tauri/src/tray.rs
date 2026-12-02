@@ -16,6 +16,54 @@ use tauri_plugin_autostart::ManagerExt;
 /// still keep the menu state in sync through [`set_overlay_menu_checked`].
 static OVERLAY_CHECK_SETTER: Mutex<Option<Box<dyn Fn(bool) + Send + Sync>>> = Mutex::new(None);
 
+/// Setter for the tray menu labels, registered by [`setup_tray`] so the
+/// renderer can re-localize the menu after it resolves the app language
+/// (`commands::report_resolved_language`). The tray is built before any
+/// WebView runs, so the labels start out in the default language and settle
+/// once the renderer reports.
+static TRAY_LABEL_SETTER: Mutex<Option<Box<dyn Fn(&str) + Send + Sync>>> = Mutex::new(None);
+
+/// Tray menu wording per app language (`zh` / `en`; unknown falls back to en,
+/// matching the renderer's `DEFAULT_LANGUAGE`).
+struct TrayLabels {
+    show: &'static str,
+    settings: &'static str,
+    autostart: &'static str,
+    overlay_toggle: &'static str,
+    quit: &'static str,
+}
+
+fn labels_for(language: &str) -> TrayLabels {
+    if language.starts_with("zh") {
+        TrayLabels {
+            show: "打开芷若",
+            settings: "设置",
+            autostart: "开机自启",
+            overlay_toggle: "显示悬浮胶囊",
+            quit: "退出",
+        }
+    } else {
+        TrayLabels {
+            show: "Open Zhiruo",
+            settings: "Settings",
+            autostart: "Launch at login",
+            overlay_toggle: "Show floating capsule",
+            quit: "Quit",
+        }
+    }
+}
+
+/// Re-localize the tray menu in place (no rebuild, checkmarks untouched).
+/// Called from `commands::report_resolved_language`.
+pub fn set_menu_language(language: &str) {
+    let setter = TRAY_LABEL_SETTER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(set) = setter.as_ref() {
+        set(language);
+    }
+}
+
 /// Keep the tray "Show floating capsule" checkmark in sync with the capsule's
 /// persisted visibility (`commands::sync_overlay_visibility_flag`).
 pub fn set_overlay_menu_checked(checked: bool) {
@@ -90,9 +138,23 @@ pub fn heal_autostart_entry<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    let show = MenuItem::with_id(app, "show", "Open Zhiruo", true, None::<&str>)
+    // 初始语种：渲染层尚未上报时先按配置/状态猜一个（"system" 落到英文默认），
+    // 上报落地后由 `set_menu_language` 就地改写，不重建菜单（勾选态不丢）。
+    let initial_lang = app
+        .try_state::<crate::state::AppState>()
+        .map(|s| {
+            let reported = s.language.lock().unwrap().clone();
+            if reported.starts_with("zh") || reported.starts_with("en") {
+                reported
+            } else {
+                s.config.load().app.language.clone()
+            }
+        })
+        .unwrap_or_default();
+    let labels = labels_for(&initial_lang);
+    let show = MenuItem::with_id(app, "show", labels.show, true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let settings = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)
+    let settings = MenuItem::with_id(app, "settings", labels.settings, true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let separator_top = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     // Checkable item; the initial state mirrors the persisted OS setting.
@@ -100,7 +162,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let autostart = CheckMenuItem::with_id(
         app,
         "autostart",
-        "Launch at login",
+        labels.autostart,
         true,
         autostart_enabled,
         None::<&str>,
@@ -119,7 +181,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let overlay_toggle = CheckMenuItem::with_id(
         app,
         "overlay-toggle",
-        "Show floating capsule",
+        labels.overlay_toggle,
         true,
         overlay_visible,
         None::<&str>,
@@ -138,8 +200,36 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         }
     }));
     let separator_bottom = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
-    let quit =
-        MenuItem::with_id(app, "quit", "Quit", true, None::<&str>).map_err(|e| e.to_string())?;
+    let quit = MenuItem::with_id(app, "quit", labels.quit, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    // Register the label re-localizer (renderer reports the resolved language
+    // at startup / on change; texts update in place, checkmarks untouched).
+    let show_sync = show.clone();
+    let settings_sync = settings.clone();
+    let autostart_sync = autostart.clone();
+    let overlay_toggle_label_sync = overlay_toggle.clone();
+    let quit_sync = quit.clone();
+    *TRAY_LABEL_SETTER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(move |language| {
+        let l = labels_for(language);
+        // MenuItem 与 CheckMenuItem 类型不同，逐个 set_text（不强行并成数组）。
+        if let Err(e) = show_sync.set_text(l.show) {
+            log::warn!("tray: menu label update failed: {e}");
+        }
+        if let Err(e) = settings_sync.set_text(l.settings) {
+            log::warn!("tray: menu label update failed: {e}");
+        }
+        if let Err(e) = autostart_sync.set_text(l.autostart) {
+            log::warn!("tray: menu label update failed: {e}");
+        }
+        if let Err(e) = overlay_toggle_label_sync.set_text(l.overlay_toggle) {
+            log::warn!("tray: menu label update failed: {e}");
+        }
+        if let Err(e) = quit_sync.set_text(l.quit) {
+            log::warn!("tray: menu label update failed: {e}");
+        }
+    }));
 
     let menu = Menu::with_items(
         app,

@@ -34,6 +34,14 @@ export function SessionNotifications() {
       })
     })
 
+    // 引导性提示（非错误）：如「请在其他应用中按住说话」——中性 toast，
+    // 不走 error 颜色，避免把提示渲染成故障。
+    const removeHint = api.onHint((payload) => {
+      const message = payload?.message?.trim()
+      if (!message) return
+      toast(t('notification.hintTitle'), { description: message })
+    })
+
     const removeTranscription = api.onTranscription((text) => {
       const transcript = text?.trim()
       if (!transcript) return
@@ -49,6 +57,7 @@ export function SessionNotifications() {
 
     return () => {
       removeError()
+      removeHint()
       removeTranscription()
       removeSessionStatus()
     }

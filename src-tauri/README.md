@@ -208,10 +208,13 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   CloseRequested 转隐藏、绝不销毁。
   `harden_app_windows` 的 label 分支同步覆盖 session 与 hub（→ `harden_overlay_window`）。
 - `src/tray.rs` - **唯一**托盘来源（`tauri.conf.json` 不再配置 `app.trayIcon`，
-  否则会出现两个图标）。右键菜单：Open Zhiruo / Settings / Launch at login
-  （可勾选，纯 Rust 侧 enable/disable 并同步勾选态）/ Show floating capsule
+  否则会出现两个图标）。右键菜单：打开芷若 / 设置 / 开机自启
+  （可勾选，纯 Rust 侧 enable/disable 并同步勾选态）/ 显示悬浮胶囊
   （可勾选，切换 HUD 常驻胶囊显隐并持久化到 `app.overlayVisible`；隐藏后 PTT
-  快捷键与鼠标中键触发不受影响）。**该入口必须永远有效**：切换方向以窗口
+  快捷键与鼠标中键触发不受影响）。**菜单措辞按界面语言本地化**（`labels_for`，
+  zh/en 两套）：托盘先于任何 WebView 建好，初始语种取配置（"system" 先落英文），
+  渲染层解析出语种后经 `commands::report_resolved_language` → `set_menu_language`
+  就地 `set_text`（不重建菜单，勾选态不丢）。**该入口必须永远有效**：切换方向以窗口
   `is_visible()` 的真实状态为准（不信任持久化 flag，二者可能被关闭/隐藏路径弄失步），
   显示走 `commands::show_overlay_forced`（无视 flag 强制复开）、隐藏走
   `commands::hide_overlay`，两者都会把 flag 与勾选态同步到实际达到的状态
@@ -445,10 +448,13 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   非 Windows 为 no-op stub（点外收起仅窗内背景点击生效）。
 - `src/events.rs` - **窗口定向事件路由**（0.15 全库审计）：`app.emit` 广播会把转写全文 /
   最近剪贴板条目 / 选区预览撒给全部六个窗口，现改为每事件一个 fan-out helper（`emit_to`
-  按窗口分发），事件→窗口映射集中在该模块：`overlay-update` / `audio-level` →
-  overlay + session，`transcription` / `error` → main，`inject-fallback` → overlay，
-  `picker-update` → picker，`hub-update` → hub，录音器控制 / `config-updated` →
-  background；`app-language-changed` 保持广播（各窗换语言，载荷无内容）。
+  按窗口分发），事件→窗口映射集中在该模块：`overlay-update` / `audio-level` /
+  `capsule-nudge`（徽章轻闪，无状态载荷）→ overlay + session，`transcription` /
+  `error` → main，`inject-fallback` / `capsule-hint`（任意文案软提示：缺 Key、
+  热键回退）→ overlay，`hint`（引导性提示 toast，如「请在其他应用中按住说话」）
+  → main，`picker-update` → picker，`hub-update` → hub，录音器控制 /
+  `config-updated` → background；`app-language-changed` 保持广播（各窗换语言，
+  载荷 `{setting, resolved}`，Rust 侧语言快照形状见 `get_app_language`）。
 - `src/translate.rs` - **选区动作编排**（翻译快捷键与选区 hub 共用；历史蓝本为原
   Electron 时代 `translator.ts`，electron/ 已清理）：剪贴板快照 → 模拟 Ctrl+C +
   哨兵写入/超时轮询读取判定选区 → LLM 处理（[`SelectionAction`]：翻译 /

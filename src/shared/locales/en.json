@@ -508,6 +508,10 @@
     "deleteSuccess": "Deleted",
     "deleteFailed": "Delete failed",
     "clearConfirm": "Are you sure you want to clear all history? This action cannot be undone.",
+    "clearConfirmTitle": "Clear all history",
+    "deleteConfirmTitle": "Delete record",
+    "deleteConfirm": "Delete this record? This cannot be undone.",
+    "dialogCancel": "Cancel",
     "clearSuccess": "Cleared all records",
     "clearFailed": "Clear failed",
     "today": "Today",
@@ -522,12 +526,12 @@
     "injectCopied": "Copied — paste it manually",
     "injectFailed": "Injection failed — text is on the clipboard",
     "listening": "Listening",
-    "thinking": "Thinking...",
+    "thinking": "Thinking",
     "transcribing": "Transcribing",
     "refining": "Refining",
     "stepTranscribing": "Transcribe",
     "stepRefining": "Refine",
-    "translating": "Translating...",
+    "translating": "Translating",
     "stepTranslating": "Translate",
     "translated": "Translated",
     "noTextSelected": "No text selected",
@@ -537,7 +541,9 @@
     "done": "Done",
     "injected": "Injected",
     "error": "Error",
-    "errorFallback": "Something went wrong"
+    "errorFallback": "Something went wrong",
+    "refineFailed": "Refine failed",
+    "translateFailed": "Translation failed"
   },
   "hub": {
     "translate": "Translate",
@@ -549,6 +555,7 @@
     "explainTitle": "Explanation",
     "copy": "Copy",
     "copied": "Copied",
+    "copyFailed": "Copy failed",
     "close": "Close",
     "error": "Failed"
   },
@@ -601,12 +608,12 @@
     "internal": "Internal error",
     "startFailed": "Failed to start recording",
     "stopFailed": "Failed to stop recording",
-    "streamingModelMissing": "Download the realtime recognition model in Settings first",
     "generic": "Error"
   },
   "notification": {
     "errorTitle": "Error",
     "errorFallback": "Something went wrong. Please try again.",
+    "hintTitle": "Tip",
     "permissionTitle": "Permission required",
     "transcriptionTitle": "Transcription complete",
     "sessionStatusTitle": "Session status"

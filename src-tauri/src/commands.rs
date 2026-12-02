@@ -932,6 +932,16 @@ pub fn hide_overlay<R: tauri::Runtime>(app: &AppHandle<R>) {
     overlay_hide(app);
 }
 
+/// How long a plain success flash stays on the capsule before standby.
+const SUCCESS_FEEDBACK_MS: u64 = 1200;
+/// How long a success flash carrying a fallback note (`note`) stays readable.
+const NOTE_FEEDBACK_MS: u64 = 3000;
+/// How long an error stays readable. Errors surface while the user is looking
+/// at *another* application (PTT dictation), so the capsule is often the only
+/// feedback surface — a 1.2s flash is unreadable for anything beyond a few
+/// characters.
+const ERROR_FEEDBACK_MS: u64 = 6000;
+
 /// Return the HUD to standby after a short delay so the final success / error
 /// state stays readable. We re-check the session status first so a newly
 /// started session is never reset to idle.
@@ -939,9 +949,15 @@ pub fn hide_overlay<R: tauri::Runtime>(app: &AppHandle<R>) {
 /// `pub(crate)`: `translate.rs` reuses this instead of keeping a private copy
 /// with the same semantics.
 pub(crate) fn overlay_idle_later<R: tauri::Runtime>(app: &AppHandle<R>) {
+    overlay_idle_later_after(app, SUCCESS_FEEDBACK_MS);
+}
+
+/// [`overlay_idle_later`] with an explicit dwell time (error / fallback-note
+/// states need longer than the plain success flash).
+pub(crate) fn overlay_idle_later_after<R: tauri::Runtime>(app: &AppHandle<R>, delay_ms: u64) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
         let active = handle
             .state::<AppState>()
             .session
@@ -957,6 +973,12 @@ pub(crate) fn overlay_idle_later<R: tauri::Runtime>(app: &AppHandle<R>) {
             overlay_emit_idle(&handle);
         }
     });
+}
+
+/// 胶囊旁常驻软提示（任意文案）：会话尚未开始的配置类问题（缺 API Key、
+/// 热键回退）只有待机胶囊这个常驻可见面，session 窗此时并不存在。
+pub(crate) fn flash_capsule_notice<R: tauri::Runtime>(app: &AppHandle<R>, message: &str) {
+    crate::events::capsule_hint(app, &serde_json::json!({ "message": message }));
 }
 
 /// Record and broadcast a session error, reset the state machine to `Idle`
@@ -985,7 +1007,7 @@ fn emit_session_error<R: tauri::Runtime>(app: &AppHandle<R>, state: &AppState, m
         app,
         &serde_json::json!({ "status": "error", "message": message }),
     );
-    overlay_idle_later(app);
+    overlay_idle_later_after(app, ERROR_FEEDBACK_MS);
 }
 
 /// Wait until the recorder confirms its final flush (end marker) or the
@@ -1317,6 +1339,12 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
         config.llm_refine.enabled,
     );
 
+    // Fallback note surfaced on the success flash (`note`): when a pipeline
+    // stage silently degrades (refine / translate / inject), the capsule must
+    // say so — otherwise the user reads "success" and assumes the feature is
+    // broken. Last failure wins (inject runs last and is the most severe).
+    let mut fallback_note: Option<&'static str> = None;
+
     // Optional refine / translate via LLM
     if !final_text.trim().is_empty() && config.llm_refine.enabled {
         crate::events::overlay_update(
@@ -1332,6 +1360,7 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
             Ok(_) => {}
             Err(e) => {
                 log::warn!("refine failed, using raw transcript: {e}");
+                fallback_note = Some("refine-failed");
             }
         }
     }
@@ -1359,6 +1388,7 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
             Ok(_) => {}
             Err(e) => {
                 log::warn!("translate failed, using untranslated text: {e}");
+                fallback_note = Some("translate-failed");
             }
         }
     }
@@ -1415,6 +1445,7 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
                 }
                 Err(e) => {
                     log::warn!("text injection failed: {e}");
+                    fallback_note = Some("inject-failed");
                     crate::events::inject_fallback(app, &serde_json::json!({ "reason": "failed" }));
                 }
             }
@@ -1432,15 +1463,23 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
         session.complete(final_text.clone());
     }
 
-    crate::events::overlay_update(
-        app,
-        &serde_json::json!({
-            "status": "success",
-            "transcript": final_text,
-        }),
-    );
+    let mut success_payload = serde_json::json!({
+        "status": "success",
+        "transcript": final_text,
+    });
+    if let Some(note) = fallback_note {
+        success_payload["note"] = serde_json::Value::String(note.to_string());
+    }
+    crate::events::overlay_update(app, &success_payload);
     crate::events::transcription(app, &final_text);
-    overlay_idle_later(app);
+    overlay_idle_later_after(
+        app,
+        if fallback_note.is_some() {
+            NOTE_FEEDBACK_MS
+        } else {
+            SUCCESS_FEEDBACK_MS
+        },
+    );
     Ok(final_text)
 }
 
@@ -1448,6 +1487,15 @@ pub fn start_session_internal<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<V
     crate::windowing::trace("session start: entry (hotkey / middle-click / HUD tap)");
     let state = app.state::<AppState>();
     let config = state.config.load();
+    // 预检：缺云端 Key 就别让用户白说一遍——此前只在 stop 的 ASR 路径查，
+    // 音频已录完才报错、整段作废（0.19 审计 high）。提示走待机胶囊软提示
+    // （会话未开始，session 窗此时并不可见）。
+    let (api_key, _, _, _) = cloud_asr_credentials(&config);
+    if api_key.trim().is_empty() {
+        const MISSING_KEY_MSG: &str = "云端 API Key 为空，请到「设置 - 云端识别」填写。";
+        flash_capsule_notice(app, MISSING_KEY_MSG);
+        return Err(MISSING_KEY_MSG.into());
+    }
     // Prefer streaming capture so we always get PCM for cloud ASR.
     let payload = {
         let mut session = state.session.lock().map_err(|e| e.to_string())?;
@@ -1457,13 +1505,21 @@ pub fn start_session_internal<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<V
         // over it (`session.start(true)`) would silently orphan the in-flight
         // session and lose its transcript. This guard is the single entry
         // point for all three triggers (keyboard PTT, middle button, HUD
-        // capsule pointerdown), so all of them are covered. Callers fail
-        // quietly (no error toast): pressing PTT while the previous dictation
-        // is still processing is simply ignored.
+        // capsule pointerdown), so all of them are covered. The rejection is
+        // still *felt*: a capsule nudge replays the badge pop so a busy state
+        // never reads as a dead hotkey (0.19 audit).
         match session.status {
             SessionStatus::Idle | SessionStatus::Completed | SessionStatus::Error => {}
-            SessionStatus::Recording => return Err("Already recording".into()),
-            SessionStatus::Processing => return Err("Processing in progress".into()),
+            SessionStatus::Recording | SessionStatus::Processing => {
+                let reason = if matches!(session.status, SessionStatus::Recording) {
+                    "Already recording"
+                } else {
+                    "Processing in progress"
+                };
+                drop(session);
+                crate::events::capsule_nudge(app);
+                return Err(reason.into());
+            }
         }
         session.start(true)
     };
@@ -1594,6 +1650,7 @@ pub fn set_config(
     // Keep the previously working accelerators so we can roll back if the new
     // ones cannot be registered (e.g. the OS rejects a key).
     let previous_hotkeys = state.config.load().hotkey;
+    let previous_language = state.config.load().app.language;
     let merged = state.config.merge(&config)?;
     // Mouse middle-click push-to-talk takes effect immediately: the hook is
     // installed / removed on its own thread (mouse.rs), so this is a cheap,
@@ -1626,6 +1683,17 @@ pub fn set_config(
     // 跟随麦克风设备切换，不等下一次会话才生效。
     let masked = state.config.load_masked();
     crate::events::config_updated(&app, &masked);
+    // 语言偏好变化：广播给所有窗口重新翻译（main.tsx 的 onAppLanguageChanged），
+    // 并顺带让渲染层把解析后的语种回推给托盘。
+    if merged.app.language != previous_language {
+        let _ = app.emit(
+            "app-language-changed",
+            serde_json::json!({
+                "setting": merged.app.language,
+                "resolved": state.language.lock().unwrap().clone(),
+            }),
+        );
+    }
     Ok(SetConfigResult {
         config: masked,
         hotkey_rolled_back,
@@ -1695,10 +1763,65 @@ fn open_path(path: &PathBuf) -> Result<(), String> {
     }
 }
 
+/// Language snapshot for the renderer (`LanguageSnapshot` in `shared/types.ts`).
+/// `setting` is the persisted preference ("system" / "zh" / "en"); `resolved`
+/// is the concrete language once known (renderer reports it via
+/// [`report_resolved_language`], since only the WebView can resolve "system"
+/// through `navigator.language`).
 #[tauri::command]
 pub fn get_app_language(state: State<AppState>) -> Value {
-    let language = state.language.lock().unwrap().clone();
-    serde_json::json!({ "language": language, "source": "config" })
+    let setting = {
+        let from_config = state.config.load().app.language.clone();
+        if from_config.is_empty() {
+            "system".to_string()
+        } else {
+            from_config
+        }
+    };
+    let resolved = {
+        let lang = state.language.lock().unwrap().clone();
+        if lang.starts_with("zh") || lang.starts_with("en") {
+            lang
+        } else if setting.starts_with("zh") {
+            "zh".into()
+        } else if setting.starts_with("en") {
+            "en".into()
+        } else {
+            "system".into()
+        }
+    };
+    let locale = if resolved.starts_with("zh") {
+        "zh-CN"
+    } else if resolved.starts_with("en") {
+        "en-US"
+    } else {
+        ""
+    };
+    serde_json::json!({ "setting": setting, "resolved": resolved, "locale": locale })
+}
+
+/// Renderer reports the concrete language it resolved (the only side that can
+/// resolve "system" via `navigator.language`). Feeds the tray menu wording
+/// (`tray::set_menu_language`) and future `get_app_language` callers.
+#[tauri::command]
+pub fn report_resolved_language(state: State<AppState>, language: String) {
+    let normalized = if language.starts_with("zh") {
+        "zh"
+    } else if language.starts_with("en") {
+        "en"
+    } else {
+        return;
+    };
+    {
+        let mut lang = state.language.lock().unwrap();
+        if lang.as_str() == normalized {
+            return;
+        }
+        *lang = normalized.to_string();
+    }
+    // `setup_tray` reads `state.language` for its initial wording, so an early
+    // report before the tray exists is not lost.
+    crate::tray::set_menu_language(normalized);
 }
 
 #[tauri::command]
@@ -1717,8 +1840,8 @@ pub fn set_app_language(
     let _ = app.emit(
         "app-language-changed",
         serde_json::json!({
-            "language": state.language.lock().unwrap().clone(),
-            "source": "config"
+            "setting": state.config.load().app.language,
+            "resolved": state.language.lock().unwrap().clone(),
         }),
     );
     Ok(())

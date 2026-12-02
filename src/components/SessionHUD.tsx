@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AudioLines, Check, Globe, Mic, Sparkles, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { OverlayProcessingStage, OverlayState } from '@/shared/types'
+import type { OverlayFallbackNote, OverlayProcessingStage, OverlayState } from '@/shared/types'
 import { toOverlayHitRect } from '../lib/overlayDrag'
 import { useCapsuleSkin } from '../lib/useCapsuleSkin'
 import { cn } from '../lib/utils'
@@ -72,6 +72,26 @@ function getProcessingTitle(
   }
 }
 
+/**
+ * 成功闪现的降级轻提示文案：某一级静默回退（润色 / 翻译 / 注入）时顶替
+ * 转写正文显示，title 里仍挂全文，避免「看着成功、其实功能没跑」。
+ */
+function getFallbackNoteText(
+  note: OverlayFallbackNote | undefined,
+  t: (key: string) => string,
+): string | null {
+  switch (note) {
+    case 'refine-failed':
+      return t('hud.refineFailed')
+    case 'translate-failed':
+      return t('hud.translateFailed')
+    case 'inject-failed':
+      return t('hud.injectFailed')
+    default:
+      return null
+  }
+}
+
 /** 录音：琥珀色麦克风圆章，随音量呼吸缩放 + 外圈涟漪 */
 function RecordingBadge({ audioLevel }: { audioLevel: number }) {
   const scale = 1 + Math.min(Math.max(audioLevel, 0), 1) * 0.14
@@ -113,7 +133,7 @@ function ProcessingBadge({ stage }: { stage: OverlayProcessingStage | undefined 
 /** 成功：绿色小勾圆章 */
 function SuccessBadge() {
   return (
-    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-400/12 text-emerald-400 ring-1 ring-emerald-400/30 ring-inset">
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-success-on-dark/12 text-success-on-dark ring-1 ring-success-on-dark/30 ring-inset">
       <Check className="h-3.5 w-3.5" strokeWidth={3} />
     </span>
   )
@@ -133,6 +153,8 @@ export function SessionHUD() {
   const { skin } = useCapsuleSkin()
   const [overlayState, setOverlayState] = useState<OverlayState>({ status: 'idle' })
   const [audioLevel, setAudioLevel] = useState(0)
+  /** 轻闪计数：处理中再次触发 PTT 时重播徽章弹动（状态不变，只加动画反馈）。 */
+  const [nudge, setNudge] = useState(0)
   /** 会话胶囊 ref：hover 穿透热区（`set_overlay_hit_rect`）的测量来源。 */
   const capsuleRef = useRef<HTMLDivElement | null>(null)
 
@@ -153,9 +175,13 @@ export function SessionHUD() {
     const removeAudioLevelListener = window.electronAPI.onAudioLevel((level: number) => {
       setAudioLevel(level)
     })
+    const removeNudgeListener = window.electronAPI.onCapsuleNudge(() => {
+      setNudge((n) => n + 1)
+    })
     return () => {
       removeOverlayUpdateListener?.()
       removeAudioLevelListener?.()
+      removeNudgeListener?.()
     }
   }, [])
 
@@ -217,7 +243,7 @@ export function SessionHUD() {
     return null
   }
 
-  const { status, message, processingStage, transcript = '' } = overlayState
+  const { status, message, processingStage, transcript = '', note } = overlayState
   const transcriptCharacters = Array.from(transcript)
   const unstableTailLength =
     status === 'recording' || status === 'processing' ? Math.min(6, transcriptCharacters.length) : 0
@@ -229,6 +255,7 @@ export function SessionHUD() {
   // 取消按钮只在会话进行中（录音 / 处理）有意义；成功与错误态把宽度让给文案。
   const showCancel = status === 'recording' || status === 'processing'
   const textClass = 'min-w-0 flex-1 truncate text-[13px] leading-4 text-neutral-100'
+  const noteText = getFallbackNoteText(note, t)
 
   return (
     <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
@@ -241,9 +268,9 @@ export function SessionHUD() {
             'hud-enter',
           )}
         >
-          {/* Left status badge —— key={status} 触发每次状态变化重新挂载并播放 hud-pop。
+          {/* Left status badge —— key 含 nudge：状态变化与轻闪都重挂载并播放 hud-pop。
               叶精灵皮肤：pet 顶替状态圆章（≤40×40，防挤压单行文字）；文字/波形/取消钮不动。 */}
-          <span key={status} className="inline-flex hud-pop">
+          <span key={`${status}-${nudge}`} className="inline-flex hud-pop">
             {skin === 'pet' ? (
               <Pet state={status} audioLevel={audioLevel} size={36} />
             ) : (
@@ -297,14 +324,28 @@ export function SessionHUD() {
               </p>
             ))}
 
-          {status === 'success' && (
-            <p className={textClass} title={transcript || undefined}>
-              {transcript || t('hud.injected')}
-            </p>
-          )}
+          {status === 'success' &&
+            (noteText ? (
+              /* 降级轻提示顶替正文：琥珀色与成功绿章区分，全文挂 title */
+              <p
+                className="min-w-0 flex-1 truncate text-[13px] leading-4 text-warning-on-dark"
+                title={transcript || undefined}
+              >
+                {noteText}
+              </p>
+            ) : (
+              <p className={textClass} title={transcript || undefined}>
+                {transcript || t('hud.injected')}
+              </p>
+            ))}
 
           {status === 'error' && (
-            <p className={cn(textClass, 'text-neutral-200')} title={message}>
+            /* 错误态放宽到两行：错误几乎都发生在用户对着别的应用说话时，
+               胶囊是唯一反馈面，单行截断等于没提示 */
+            <p
+              className="min-w-0 flex-1 line-clamp-2 break-words text-[12px] leading-[15px] text-neutral-200"
+              title={message}
+            >
               {message || t('hud.errorFallback')}
             </p>
           )}

@@ -21,6 +21,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import {
   buildHubSectors,
   edgeFromRingCenter,
@@ -143,6 +144,7 @@ export function Hub() {
       })
       .catch(() => {
         console.warn('[Renderer] Hub copy failed')
+        toast.error(t('hub.copyFailed'))
       })
   }
 

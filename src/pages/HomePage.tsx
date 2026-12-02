@@ -1,6 +1,7 @@
 import { ReactNode, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { Mic, Hash, Clock, TrendingUp } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { VoiceWave } from '@/components/VoiceWave'
 import { HotkeyKeys } from '@/components/HotkeyKeys'
@@ -166,8 +167,11 @@ export default function HomePage() {
     window.electronAPI
       .getConfig()
       .then((config) => setPttKey(config?.hotkey?.pttKey ?? ''))
-      .catch((error) => console.error('Failed to load config:', error))
-  }, [])
+      .catch((error) => {
+        console.error('Failed to load config:', error)
+        toast.error(t('notification.errorFallback'), { id: 'home-config-load' })
+      })
+  }, [t])
 
   useEffect(() => {
     let active = true
@@ -191,6 +195,8 @@ export default function HomePage() {
         }
       } catch (error) {
         console.error('Failed to load history:', error)
+        // id 去重：转写刷新重试连败时不要把 toast 叠成一摞
+        toast.error(t('history.loadFailed'), { id: 'home-history-load' })
       } finally {
         // 被取代的 showLoading 请求不得提前关掉新一轮的加载指示
         if (active && showLoading && seq === requestSeq) setLoading(false)
@@ -205,7 +211,7 @@ export default function HomePage() {
       active = false
       unsub()
     }
-  }, [])
+  }, [t])
 
   const stats = useMemo(() => computeStats(historyItems, storedStats), [historyItems, storedStats])
   const badges = useMemo(() => computeBadges(stats), [stats])

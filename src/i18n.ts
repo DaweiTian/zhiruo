@@ -13,8 +13,14 @@ export const initI18n = async (): Promise<void> => {
   }
 
   const systemLanguage = typeof navigator !== 'undefined' ? navigator.language : DEFAULT_LANGUAGE
+  // 优先用 Rust 回的 resolved（已解析过）；"system" 或旧形状快照则就地按
+  // navigator.language 解析——此前只读 `snapshot.resolved`，而 Rust 回的是
+  // `{language, source}`，设置页选的语言永远不生效（0.19 审计发现）。
+  const setting = snapshot?.setting ?? 'system'
   const resolvedLanguage =
-    snapshot?.resolved ?? resolveLanguage('system', systemLanguage) ?? DEFAULT_LANGUAGE
+    snapshot?.resolved && snapshot.resolved !== 'system'
+      ? snapshot.resolved
+      : (resolveLanguage(setting, systemLanguage) ?? DEFAULT_LANGUAGE)
 
   await i18n.use(initReactI18next).init({
     resources,

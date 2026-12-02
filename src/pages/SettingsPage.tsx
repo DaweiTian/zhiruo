@@ -266,11 +266,11 @@ function InlineFeedback({
       {isSaving ? (
         <div className="mt-0.5 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
       ) : isSuccess ? (
-        <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-500" />
+        <CheckCircle2 className="h-4 w-4 text-success" />
       ) : (
         <XCircle className="h-4 w-4" />
       )}
-      <AlertDescription className={isSuccess ? 'text-green-600 dark:text-green-500' : ''}>
+      <AlertDescription className={isSuccess ? 'text-success' : ''}>
         {status.message}
       </AlertDescription>
     </Alert>
@@ -1767,7 +1767,9 @@ export default function SettingsPage() {
         <p className="mt-2 text-sm text-muted-foreground">{t('settings.subtitle')}</p>
       </div>
 
-      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_256px]">
+      {/* lg（1024px）而不是 xl（1280px）：主窗固定 1100px 且不可缩放，xl 永不命中，
+          会把自动保存状态 / 连接体检 / 版本更新整条右栏吞掉（0.19 审计 high）。 */}
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_256px]">
         <div className="flex min-w-0 flex-col gap-4">
           {/* 通用 */}
           <SectionCard
@@ -2856,8 +2858,8 @@ export default function SettingsPage() {
                     className={cn(
                       'shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold',
                       linuxBackendReady
-                        ? 'bg-green-500/10 text-green-600 dark:text-green-500'
-                        : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+                        ? 'bg-success/10 text-success'
+                        : 'bg-warning/10 text-warning',
                     )}
                   >
                     {linuxBackendReady
@@ -3010,9 +3012,7 @@ export default function SettingsPage() {
                 <p
                   className={cn(
                     'text-xs leading-relaxed',
-                    storageMessage.type === 'error'
-                      ? 'text-destructive'
-                      : 'text-green-600 dark:text-green-500',
+                    storageMessage.type === 'error' ? 'text-destructive' : 'text-success',
                   )}
                 >
                   {storageMessage.text}
@@ -3025,8 +3025,8 @@ export default function SettingsPage() {
           <ChangelogDialog open={changelogOpen} onOpenChange={setChangelogOpen} />
         </div>
 
-        {/* 右侧栏 */}
-        <aside className="hidden xl:block">
+        {/* 右侧栏（断点同上：主窗 1100px 下必须走 lg 才可见） */}
+        <aside className="hidden lg:block">
           <div className="sticky top-0 flex flex-col gap-4">
             {/* 自动保存状态 */}
             <div
@@ -3036,7 +3036,7 @@ export default function SettingsPage() {
                   ? 'border-destructive/30 bg-destructive/10 text-destructive'
                   : saveStatus?.state === 'saving'
                     ? 'bg-secondary text-muted-foreground'
-                    : 'border-green-500/30 bg-green-500/10 text-green-600 dark:text-green-500',
+                    : 'border-success/30 bg-success/10 text-success',
               )}
               data-testid="save-status-card"
             >
@@ -3097,7 +3097,7 @@ export default function SettingsPage() {
                 {t('settings.version', { version: __APP_VERSION__ })}
               </div>
               {updateInfo?.hasUpdate ? (
-                <p className="mt-1 text-xs font-medium text-green-600 dark:text-green-500">
+                <p className="mt-1 text-xs font-medium text-success">
                   {t('settings.hasUpdate', { version: updateInfo.latestVersion })}
                 </p>
               ) : updateInfo?.hasUpdate === false && !updateInfo.error ? (
@@ -3150,7 +3150,7 @@ function HealthItem({ on, title, status }: { on: boolean; title: string; status:
       <span
         className={cn(
           'h-2.5 w-2.5 shrink-0 rounded-full',
-          on ? 'bg-green-500 ring-3 ring-green-500/20' : 'bg-muted-foreground/40',
+          on ? 'bg-success ring-3 ring-success/20' : 'bg-muted-foreground/40',
         )}
       />
       <div>

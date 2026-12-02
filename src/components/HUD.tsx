@@ -45,9 +45,11 @@ export function HUD() {
   const labelText = t('hud.holdToTalk')
   const [overlayState, setOverlayState] = useState<OverlayState>({ status: 'idle' })
   const [isVisible, setIsVisible] = useState(false)
-  /** 注入兼容回退的软提示（`inject-fallback`）：只落剪贴板 / 失败时短暂显示。 */
-  const [injectHint, setInjectHint] = useState<'copied' | 'failed' | null>(null)
-  const injectHintTimerRef = useRef<number | null>(null)
+  /** 胶囊旁软提示：注入兼容回退（`inject-fallback`）与配置类提示（`capsule-hint`）共用。 */
+  const [hint, setHint] = useState<
+    { kind: 'inject'; failed: boolean } | { kind: 'text'; text: string } | null
+  >(null)
+  const hintTimerRef = useRef<number | null>(null)
   /** 手势阶段：用于给待机胶囊提供显式按压反馈（pending / holding 时收缩）。 */
   const [gesturePhase, setGesturePhase] = useState<DragPhase>('idle')
   /**
@@ -235,16 +237,26 @@ export function HUD() {
     // 注入兼容回退（设计 2.2）：注入只落剪贴板（clipboard 模式 / auto 兜底）
     // 或失败时，Rust 发 `inject-fallback`，本窗（常驻待机胶囊旁）软提示。
     const removeInjectFallbackListener = window.electronAPI.onInjectFallback((payload) => {
-      setInjectHint(payload.reason === 'failed' ? 'failed' : 'copied')
-      if (injectHintTimerRef.current !== null) clearTimeout(injectHintTimerRef.current)
-      injectHintTimerRef.current = window.setTimeout(() => setInjectHint(null), 4000)
+      setHint({ kind: 'inject', failed: payload.reason === 'failed' })
+      if (hintTimerRef.current !== null) clearTimeout(hintTimerRef.current)
+      hintTimerRef.current = window.setTimeout(() => setHint(null), 4000)
+    })
+
+    // 配置类软提示（缺 API Key / 热键回退）：同一提示位，文案由 Rust 给。
+    const removeCapsuleHintListener = window.electronAPI.onCapsuleHint((payload) => {
+      const text = payload?.message?.trim()
+      if (!text) return
+      setHint({ kind: 'text', text })
+      if (hintTimerRef.current !== null) clearTimeout(hintTimerRef.current)
+      hintTimerRef.current = window.setTimeout(() => setHint(null), 5000)
     })
 
     return () => {
       removeOverlayUpdateListener?.()
       removeAudioLevelListener?.()
       removeInjectFallbackListener?.()
-      if (injectHintTimerRef.current !== null) clearTimeout(injectHintTimerRef.current)
+      removeCapsuleHintListener?.()
+      if (hintTimerRef.current !== null) clearTimeout(hintTimerRef.current)
     }
   }, [])
 
@@ -688,7 +700,7 @@ export function HUD() {
           有 x<140 可见故翻到中心左侧，下/上贴边只有 y<32 / y>32 可见故贴
           上/下缘；自由悬浮与左/右贴边放中心右侧（胶囊半缘 37px < 40px 不压
           胶囊），max-w 96px 卡在可见半区内，长文案自动折 2 行。 */}
-      {injectHint && (
+      {hint && (
         <div
           className={cn(
             'absolute max-w-[96px] rounded-xl bg-popover/95 px-2 py-1 text-center text-[10px]',
@@ -703,7 +715,11 @@ export function HUD() {
                 : 'top-1/2 -translate-y-1/2',
           )}
         >
-          {injectHint === 'failed' ? t('hud.injectFailed') : t('hud.injectCopied')}
+          {hint.kind === 'text'
+            ? hint.text
+            : hint.failed
+              ? t('hud.injectFailed')
+              : t('hud.injectCopied')}
         </div>
       )}
       {/* 胶囊热区盒：hover 穿透下唯一可交互的面（pointerdown / dblclick）与热区

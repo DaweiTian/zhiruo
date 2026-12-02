@@ -10,6 +10,8 @@
 //! - `overlay-update` / `audio-level` → overlay + session (HUD & SessionHUD)
 //! - `transcription` / `error` → main (toasts + page refreshes)
 //! - `inject-fallback` → overlay (HUD soft hint)
+//! - `capsule-hint` → overlay (HUD soft hint, arbitrary text)
+//! - `hint` → main (non-error guidance toast)
 //! - `picker-update` → picker (contains recent-clipboard text)
 //! - `hub-update` → hub (contains selection preview + LLM results)
 //! - `start-recording` / `stop-recording` / `streaming-final` → background
@@ -68,6 +70,28 @@ pub(crate) fn audio_level<R: Runtime>(app: &AppHandle<R>, level: f32) {
 /// 注入兼容回退软提示：待机胶囊。
 pub(crate) fn inject_fallback<R: Runtime>(app: &AppHandle<R>, reason: &serde_json::Value) {
     let _ = app.emit_to(OVERLAY_WINDOW_LABEL, "inject-fallback", reason);
+}
+
+/// 胶囊旁软提示（任意文案）：缺 API Key / 热键回退这类「用户必须看见」的
+/// 配置问题。只发待机胶囊——会话未开始时 session 窗不可见，这是唯一常驻面。
+pub(crate) fn capsule_hint<R: Runtime>(app: &AppHandle<R>, message: &serde_json::Value) {
+    let _ = app.emit_to(OVERLAY_WINDOW_LABEL, "capsule-hint", message);
+}
+
+/// 引导性提示（非错误）：主窗 toast（如「请在其他应用中按住说话」）。
+pub(crate) fn hint<R: Runtime>(app: &AppHandle<R>, message: &serde_json::Value) {
+    let _ = app.emit_to(MAIN_WINDOW_LABEL, "hint", message);
+}
+
+/// 胶囊轻闪（无状态变更）：处理中被再次触发 PTT 时给一次「听见了、但没动」
+/// 的视觉反馈，避免被当成热键失灵。不携带状态，渲染层只重播徽章弹动。
+pub(crate) fn capsule_nudge<R: Runtime>(app: &AppHandle<R>) {
+    to_all(
+        app,
+        &[OVERLAY_WINDOW_LABEL, SESSION_WINDOW_LABEL],
+        "capsule-nudge",
+        &(),
+    );
 }
 
 /// 速插面板数据（含最近剪贴板全文）：仅 picker。

@@ -246,6 +246,7 @@ pub fn run() {
             commands::connect_token_dance,
             commands::get_app_language,
             commands::set_app_language,
+            commands::report_resolved_language,
             commands::get_history,
             commands::get_stats,
             commands::clear_history,

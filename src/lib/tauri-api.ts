@@ -107,6 +107,11 @@ export interface InjectFallbackPayload {
   reason: 'copied' | 'failed'
 }
 
+/** `capsule-hint` 事件载荷：待机胶囊旁的任意文案软提示（缺 Key / 热键回退等）。 */
+export interface CapsuleHintPayload {
+  message: string
+}
+
 /** 快速插入面板数据（`picker-update` 事件 / `get_picker_data` 返回同形）。 */
 export interface PickerUpdatePayload {
   /** 打开面板的侧键落点：X1/X2 默认区域。 */
@@ -155,6 +160,10 @@ export const tauriApi = {
     invoke<RefineConnectionResult>('test_refine_connection', { config }),
   connectTokenDance: () => invoke<{ ok: boolean; message?: string }>('connect_token_dance'),
   getAppLanguage: () => invoke<LanguageSnapshot>('get_app_language'),
+  setAppLanguage: (language: string) => invoke<void>('set_app_language', { language }),
+  /** 渲染层把解析后的语种（zh|en）回推给 Rust：托盘菜单措辞跟随界面语言。 */
+  reportResolvedLanguage: (language: string) =>
+    invoke<void>('report_resolved_language', { language }),
   onAppLanguageChanged: (cb: (snapshot: LanguageSnapshot) => void): Unsub =>
     listenAsync('app-language-changed', cb),
   // set_config 成功后由 Rust 广播（脱敏配置）：后台录音窗据此即时启停
@@ -347,6 +356,12 @@ export const tauriApi = {
   // 文本注入兼容回退（设计 2.2）：注入只落剪贴板 / 失败时的 HUD 软提示。
   onInjectFallback: (cb: (payload: InjectFallbackPayload) => void): Unsub =>
     listenAsync('inject-fallback', cb),
+  onCapsuleHint: (cb: (payload: CapsuleHintPayload) => void): Unsub =>
+    listenAsync('capsule-hint', cb),
+  /** 主窗引导提示（非错误）：如「请在其他应用中按住说话」。 */
+  onHint: (cb: (payload: { message?: string }) => void): Unsub => listenAsync('hint', cb),
+  /** 胶囊轻闪：无状态变更，仅重播徽章弹动（处理中再次触发 PTT 的反馈）。 */
+  onCapsuleNudge: (cb: () => void): Unsub => listenAsync('capsule-nudge', () => cb()),
 }
 
 export type ElectronAPI = typeof tauriApi

@@ -59,7 +59,7 @@ export default function StatsOverview({ stats }: StatsOverviewProps) {
         sub={
           <span>
             {rangeLabel}{' '}
-            <span className="font-semibold text-green-600 dark:text-green-500">
+            <span className="font-semibold text-success">
               +{formatNumber(stats.recentCharacters)}
             </span>
           </span>

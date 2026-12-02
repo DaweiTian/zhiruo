@@ -173,7 +173,8 @@ export interface AppPreferences {
 
 export interface LanguageSnapshot {
   setting: LanguageSetting
-  resolved: AppLanguage
+  /** Rust 已知的语种；"system" 表示还没解析（渲染层用 navigator.language 解析）。 */
+  resolved: AppLanguage | 'system'
   locale: string
 }
 
@@ -382,12 +383,19 @@ export const IPC_CHANNELS = {
 export type OverlayStatus = 'idle' | 'recording' | 'processing' | 'success' | 'error'
 export type OverlayProcessingStage = 'transcribing' | 'refining' | 'translating'
 
+/**
+ * Pipeline fallback surfaced on the success flash: a stage silently degraded
+ * and the injected text is not what the enabled features promised.
+ */
+export type OverlayFallbackNote = 'refine-failed' | 'translate-failed' | 'inject-failed'
+
 export interface OverlayState {
   status: OverlayStatus
   message?: string
   processingStage?: OverlayProcessingStage
   processingTotalStages?: 1 | 2
   transcript?: string
+  note?: OverlayFallbackNote
 }
 
 export type IPCChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

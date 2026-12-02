@@ -7,6 +7,7 @@ import { initThemeStore } from '@/lib/useTheme'
 import { installTauriApi, tauriApi } from '@/lib/tauri-api'
 import App from './App.tsx'
 import i18n, { initI18n } from './i18n'
+import { resolveLanguage } from '@/shared/i18n'
 import './index.css'
 
 installTauriApi()
@@ -30,7 +31,17 @@ initI18n()
     )
 
     tauriApi.onAppLanguageChanged((snapshot) => {
-      void i18n.changeLanguage(snapshot.resolved).catch(() => {})
-      document.documentElement.lang = snapshot.resolved
+      const systemLanguage = typeof navigator !== 'undefined' ? navigator.language : undefined
+      const resolved =
+        snapshot?.resolved && snapshot.resolved !== 'system'
+          ? snapshot.resolved
+          : resolveLanguage(snapshot?.setting ?? 'system', systemLanguage)
+      void i18n.changeLanguage(resolved).catch(() => {})
+      document.documentElement.lang = resolved
+      // 语种落定后回推 Rust：托盘菜单措辞跟着界面语言走。
+      void tauriApi.reportResolvedLanguage(resolved).catch(() => {})
     })
+
+    // 首次解析也要上报（否则托盘只有下次语言变更才会本地化）。
+    void tauriApi.reportResolvedLanguage(i18n.resolvedLanguage || i18n.language).catch(() => {})
   })

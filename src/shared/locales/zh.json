@@ -508,6 +508,10 @@
     "deleteSuccess": "已删除",
     "deleteFailed": "删除失败",
     "clearConfirm": "确定要清空所有历史记录吗？此操作不可撤销。",
+    "clearConfirmTitle": "清空全部历史",
+    "deleteConfirmTitle": "删除记录",
+    "deleteConfirm": "确定要删除这条转录记录吗？此操作不可撤销。",
+    "dialogCancel": "取消",
     "clearSuccess": "已清空所有记录",
     "clearFailed": "清空失败",
     "today": "今天",
@@ -522,12 +526,12 @@
     "injectCopied": "已复制，请手动粘贴",
     "injectFailed": "注入失败，文本已在剪贴板",
     "listening": "正在听",
-    "thinking": "处理中...",
+    "thinking": "处理中",
     "transcribing": "识别中",
     "refining": "润色中",
     "stepTranscribing": "识别",
     "stepRefining": "润色",
-    "translating": "翻译中...",
+    "translating": "翻译中",
     "stepTranslating": "翻译",
     "translated": "已翻译",
     "noTextSelected": "未选中文本",
@@ -537,7 +541,9 @@
     "done": "完成",
     "injected": "已注入",
     "error": "错误",
-    "errorFallback": "发生错误"
+    "errorFallback": "发生错误",
+    "refineFailed": "润色失败",
+    "translateFailed": "翻译失败"
   },
   "hub": {
     "translate": "翻译",
@@ -549,6 +555,7 @@
     "explainTitle": "解释说明",
     "copy": "复制",
     "copied": "已复制",
+    "copyFailed": "复制失败",
     "close": "关闭",
     "error": "处理失败"
   },
@@ -601,12 +608,12 @@
     "internal": "内部错误",
     "startFailed": "开始录音失败",
     "stopFailed": "停止录音失败",
-    "streamingModelMissing": "请先在设置中下载实时识别模型",
     "generic": "错误"
   },
   "notification": {
     "errorTitle": "错误",
     "errorFallback": "发生错误，请重试",
+    "hintTitle": "提示",
     "permissionTitle": "需要权限",
     "transcriptionTitle": "识别完成",
     "sessionStatusTitle": "会话状态"

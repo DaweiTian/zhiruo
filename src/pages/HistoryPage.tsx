@@ -5,6 +5,14 @@ import { toast } from 'sonner'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -217,6 +225,12 @@ export default function HistoryPage() {
     [t],
   )
 
+  // 破坏性操作统一走样式化确认框：此前清空用原生 window.confirm、单条删除
+  // 却直接删，同一页面两套策略（0.19 审计）。
+  const [confirmTarget, setConfirmTarget] = React.useState<
+    { kind: 'delete'; item: HistoryItem } | { kind: 'clear' } | null
+  >(null)
+
   const deleteItem = React.useCallback(
     async (id: string) => {
       try {
@@ -233,7 +247,6 @@ export default function HistoryPage() {
   )
 
   const clearAll = React.useCallback(async () => {
-    if (!window.confirm(t('history.clearConfirm'))) return
     try {
       await window.electronAPI.clearHistory()
       setItems([])
@@ -244,6 +257,22 @@ export default function HistoryPage() {
       toast.error(t('history.clearFailed'))
     }
   }, [t])
+
+  const requestDelete = React.useCallback((item: HistoryItem) => {
+    setConfirmTarget({ kind: 'delete', item })
+  }, [])
+
+  const requestClear = React.useCallback(() => {
+    setConfirmTarget({ kind: 'clear' })
+  }, [])
+
+  const confirmDestructive = React.useCallback(() => {
+    const target = confirmTarget
+    setConfirmTarget(null)
+    if (!target) return
+    if (target.kind === 'delete') void deleteItem(target.item.id)
+    else void clearAll()
+  }, [confirmTarget, clearAll, deleteItem])
 
   const recordCount = t('history.recordCount', {
     count: items.length,
@@ -311,7 +340,7 @@ export default function HistoryPage() {
             <Button
               variant="ghost"
               size="icon-sm"
-              onClick={clearAll}
+              onClick={requestClear}
               title={t('history.clearTitle')}
               className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
             >
@@ -370,7 +399,7 @@ export default function HistoryPage() {
                     seconds={Math.max(1, Math.round((row.item.duration ?? 0) / 1000))}
                     onSelect={selectItem}
                     onCopy={copyToClipboard}
-                    onDelete={deleteItem}
+                    onDelete={requestDelete}
                     copyTitle={t('history.copyTitle')}
                     deleteTitle={t('history.deleteTitle')}
                     selectionLabel={t('history.selectionOriginal')}
@@ -391,10 +420,49 @@ export default function HistoryPage() {
             dateLabel={selected ? formatDateGroup(selected.timestamp) : ''}
             weekday={selected ? formatWeekday(selected.timestamp) : ''}
             onCopy={copyToClipboard}
-            onDelete={deleteItem}
+            onDelete={requestDelete}
           />
         </div>
       )}
+
+      {/* 破坏性操作确认框：删除单条 / 清空全部共用一套样式，Esc 与取消同样安全 */}
+      <Dialog
+        open={confirmTarget !== null}
+        onOpenChange={(open) => !open && setConfirmTarget(null)}
+      >
+        <DialogContent className="sm:max-w-md" showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>
+              {confirmTarget?.kind === 'clear'
+                ? t('history.clearConfirmTitle')
+                : t('history.deleteConfirmTitle')}
+            </DialogTitle>
+            <DialogDescription>
+              {confirmTarget?.kind === 'clear'
+                ? t('history.clearConfirm')
+                : t('history.deleteConfirm')}
+            </DialogDescription>
+          </DialogHeader>
+          {confirmTarget?.kind === 'delete' && confirmTarget.item.text ? (
+            <p className="line-clamp-2 rounded-lg border bg-secondary/50 px-3 py-2 text-[13px] leading-relaxed text-muted-foreground">
+              {confirmTarget.item.text}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setConfirmTarget(null)}>
+              {t('history.dialogCancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={confirmDestructive}
+              className="cursor-pointer"
+            >
+              {confirmTarget?.kind === 'clear' ? t('history.clearTitle') : t('history.deleteTitle')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
@@ -419,7 +487,7 @@ interface HistoryRowProps {
   seconds: number
   onSelect: (id: string) => void
   onCopy: (text: string) => void
-  onDelete: (id: string) => void
+  onDelete: (item: HistoryItem) => void
   copyTitle: string
   deleteTitle: string
   selectionLabel: string
@@ -445,7 +513,7 @@ const HistoryRow = React.memo(
   }: HistoryRowProps) => {
     const handleSelect = React.useCallback(() => onSelect(item.id), [item.id, onSelect])
     const handleCopy = React.useCallback(() => onCopy(item.text), [item.text, onCopy])
-    const handleDelete = React.useCallback(() => onDelete(item.id), [item.id, onDelete])
+    const handleDelete = React.useCallback(() => onDelete(item), [item, onDelete])
     // 选区动作替换前的原文快照：无录音时长，时长 chip 换成来源徽标。
     const isSelection = item.source === 'selection'
 
@@ -453,8 +521,18 @@ const HistoryRow = React.memo(
       <div
         data-history-row="true"
         onClick={handleSelect}
+        /* 行本体可聚焦可键盘激活：此前 div onClick 对键盘用户完全不可达（0.19 审计） */
+        role="button"
+        tabIndex={0}
+        aria-pressed={selected}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            handleSelect()
+          }
+        }}
         className={cn(
-          'vk-history-row group relative flex cursor-pointer gap-3 rounded-xl border bg-card p-3.5 shadow-sm transition-[border-color,box-shadow,transform] hover:-translate-y-px hover:shadow-md',
+          'vk-history-row group relative flex cursor-pointer gap-3 rounded-xl border bg-card p-3.5 shadow-sm transition-[border-color,box-shadow,transform] focus-visible:ring-3 focus-visible:ring-primary/30 hover:-translate-y-px hover:shadow-md',
           selected
             ? 'border-primary ring-3 ring-primary/15'
             : 'border-transparent hover:border-border',
@@ -495,7 +573,7 @@ const HistoryRow = React.memo(
         </div>
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute right-2.5 top-2.5 flex gap-0.5 rounded-lg border bg-card p-0.5 opacity-0 shadow-md transition-opacity group-hover:opacity-100"
+          className="absolute right-2.5 top-2.5 flex gap-0.5 rounded-lg border bg-card p-0.5 opacity-0 shadow-md transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
         >
           <Button variant="ghost" size="icon-sm" title={copyTitle} onClick={handleCopy}>
             <Copy className="h-4 w-4" />
@@ -524,7 +602,7 @@ interface DetailPaneProps {
   dateLabel: string
   weekday: string
   onCopy: (text: string) => void
-  onDelete: (id: string) => void
+  onDelete: (item: HistoryItem) => void
 }
 
 function DetailPane({
@@ -599,7 +677,7 @@ function DetailPane({
           variant="ghost"
           size="icon-sm"
           title={t('history.deleteTitle')}
-          onClick={() => onDelete(item.id)}
+          onClick={() => onDelete(item)}
           className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
         >
           <Trash2 className="h-4 w-4" />

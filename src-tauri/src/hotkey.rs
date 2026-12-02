@@ -251,6 +251,11 @@ pub fn bind_default_hotkeys<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
         if let Err(e2) = rebind(app, &fallback) {
             log::error!("fallback hotkey binding failed: {e2}");
         }
+        // 静默回退会被用户当成「自定义热键悄悄失效」（0.19 审计）：胶囊软提示
+        // + 主窗 toast 各来一次，配置问题必须可见。
+        const MSG: &str = "快捷键绑定失败，已恢复默认热键。";
+        crate::commands::flash_capsule_notice(app, MSG);
+        crate::events::hint(app, &serde_json::json!({ "message": MSG }));
     }
     Ok(())
 }
@@ -313,7 +318,16 @@ fn bind_one<R: Runtime>(app: &AppHandle<R>, accelerator: &str, action: &str) -> 
                         // Never start recording while the user is inside the app
                         // (main window focused) or while the settings hotkey
                         // recorder is capturing keystrokes: PTT is app-external only.
-                        if hotkey_capture_active(app) || main_window_focused(app) {
+                        // The in-app case gets a guidance toast — silently dropping
+                        // the press reads as a dead hotkey on first use (0.19 audit).
+                        if hotkey_capture_active(app) {
+                            return;
+                        }
+                        if main_window_focused(app) {
+                            crate::events::hint(
+                                app,
+                                &serde_json::json!({ "message": "请在其他应用中按住说话。" }),
+                            );
                             return;
                         }
                         let state = app.state::<crate::state::AppState>();

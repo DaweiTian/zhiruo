@@ -15,6 +15,7 @@ import {
   markRefineConnectionValidated,
   normalizeInjectConfig,
   normalizePickerConfig,
+  isAsrConfigDirty,
   normalizeAsrLanguage,
   normalizeRendererConfig,
   readRefineFeatureFlags,
@@ -574,5 +575,20 @@ describe('asr recognition language normalization', () => {
     })
     expect(normalized.asr.language).toBe('zh')
     expect(normalizeRendererConfig(createConfig('key')).asr.language).toBe('auto')
+  })
+})
+
+describe('isAsrConfigDirty', () => {
+  it('flags recognition language changes so autosave persists them', () => {
+    const base = createConfig('key').asr
+    expect(isAsrConfigDirty({ ...base, language: 'zh' }, base)).toBe(true)
+    expect(isAsrConfigDirty({ ...base, language: 'auto' }, { ...base, language: 'zh' })).toBe(true)
+    expect(isAsrConfigDirty({ ...base, language: 'auto' }, base)).toBe(false)
+  })
+
+  it('flags hotword edits and ignores untouched fields', () => {
+    const base = createConfig('key').asr
+    expect(isAsrConfigDirty({ ...base, hotwords: ['芷若'] }, base)).toBe(true)
+    expect(isAsrConfigDirty(base, base)).toBe(false)
   })
 })

@@ -95,6 +95,7 @@ import {
   applyPersistedSecretState,
   getRefineConnectionFingerprint,
   invalidateRefineConnection,
+  isAsrConfigDirty,
   isRefineConfigComplete,
   isRefineConnectionCacheFresh,
   markRefineConnectionValidated,
@@ -137,25 +138,6 @@ function isAppPreferencesDirty(current: AppConfig['app'], original: AppConfig['a
   return (
     (current.autoLaunch ?? false) !== (original.autoLaunch ?? false) ||
     (current.language ?? 'system') !== (original.language ?? 'system')
-  )
-}
-
-function isAsrConfigDirty(current: AppConfig['asr'], original: AppConfig['asr']): boolean {
-  return (
-    (current.lowVolumeMode ?? true) !== (original.lowVolumeMode ?? true) ||
-    (current.micKeepAlive ?? true) !== (original.micKeepAlive ?? true) ||
-    (current.microphoneDeviceId ?? '') !== (original.microphoneDeviceId ?? '') ||
-    (current.microphoneDeviceLabel ?? '') !== (original.microphoneDeviceLabel ?? '') ||
-    (current.cloudPreset ?? 'mimo') !== (original.cloudPreset ?? 'mimo') ||
-    (current.cloudDialect ?? 'chat_asr_data_url') !==
-      (original.cloudDialect ?? 'chat_asr_data_url') ||
-    (current.cloudEndpoint ?? '') !== (original.cloudEndpoint ?? '') ||
-    (current.cloudModel ?? '') !== (original.cloudModel ?? '') ||
-    // A stored key is masked as the placeholder in both snapshots, so equal placeholders mean the
-    // key was left untouched; any other difference (including clearing or a new key) is a change.
-    (current.cloudApiKey ?? '') !== (original.cloudApiKey ?? '') ||
-    (current.language ?? 'auto') !== (original.language ?? 'auto') ||
-    JSON.stringify(current.hotwords ?? []) !== JSON.stringify(original.hotwords ?? [])
   )
 }
 

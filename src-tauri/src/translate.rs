@@ -345,7 +345,9 @@ pub async fn translate_selection<R: Runtime>(app: &AppHandle<R>) {
             crate::events::session_error(app, &json!({ "message": message.clone() }));
             // 用户多半正对着别的应用：HUD 胶囊上也要有可见反馈。
             emit_overlay(app, json!({ "status": "error", "message": message }));
-            crate::commands::overlay_idle_later(app);
+            // 与会话错误同款 6s 停留：选区翻译失败时用户正对着别的应用，
+            // 1.2s 一闪即逝读不完（0.20 审计 medium）。
+            crate::commands::overlay_idle_later_after(app, crate::commands::ERROR_FEEDBACK_MS);
         }
     }
 }

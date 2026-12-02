@@ -940,7 +940,19 @@ const NOTE_FEEDBACK_MS: u64 = 3000;
 /// at *another* application (PTT dictation), so the capsule is often the only
 /// feedback surface — a 1.2s flash is unreadable for anything beyond a few
 /// characters.
-const ERROR_FEEDBACK_MS: u64 = 6000;
+pub(crate) const ERROR_FEEDBACK_MS: u64 = 6000;
+
+/// Resolved UI language for Rust-side user-facing strings (`zh` / `en`).
+/// Mirrors `tray::labels_for` — hardcoded Chinese is a known debt.
+pub(crate) fn ui_language<R: tauri::Runtime>(app: &AppHandle<R>) -> &'static str {
+    let state = app.state::<AppState>();
+    let lang = state.language.lock().unwrap().clone();
+    if lang.starts_with("en") {
+        "en"
+    } else {
+        "zh"
+    }
+}
 
 /// Return the HUD to standby after a short delay so the final success / error
 /// state stays readable. We re-check the session status first so a newly
@@ -1270,7 +1282,18 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
                     Ok(text) => text,
                     Err(e) => {
                         log::warn!("streaming ASR failed ({e}), retrying non-stream");
-                        asr::transcribe_cloud(&call, &wav).await?
+                        // 退掉打字机已打进焦点的半截增量，再走非流式整段注入——
+                        // 否则重试成功后目标应用会出现重复/错乱文本。
+                        if let Some(tw) = typing_guard.handle() {
+                            inject::abort_typewriter(&tw);
+                        }
+                        // 热词二段回退已在流式路径消耗过，非流式重试直接用
+                        // 无 system 的载荷，避免最坏 4 次整段上传。
+                        let call_retry = asr::CloudCall {
+                            hotwords: &[],
+                            ..call
+                        };
+                        asr::transcribe_cloud(&call_retry, &wav).await?
                     }
                 }
             }
@@ -1496,9 +1519,15 @@ pub fn start_session_internal<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<V
     // （会话未开始，session 窗此时并不可见）。
     let (api_key, _, _, _) = cloud_asr_credentials(&config);
     if api_key.trim().is_empty() {
-        const MISSING_KEY_MSG: &str = "云端 API Key 为空，请到「设置 - 云端识别」填写。";
-        flash_capsule_notice(app, MISSING_KEY_MSG);
-        return Err(MISSING_KEY_MSG.into());
+        let msg = if ui_language(app) == "en" {
+            "Cloud API key is empty. Fill it in under Settings → Cloud recognition."
+        } else {
+            "云端 API Key 为空，请到「设置 - 云端识别」填写。"
+        };
+        // 双通道（与热键回退同款）：胶囊可能被用户隐藏，只发待机胶囊会完全静默。
+        flash_capsule_notice(app, msg);
+        crate::events::hint(app, &serde_json::json!({ "message": msg }));
+        return Err(msg.into());
     }
     // Prefer streaming capture so we always get PCM for cloud ASR.
     let payload = {
@@ -1687,13 +1716,31 @@ pub fn set_config(
     // 跟随麦克风设备切换，不等下一次会话才生效。
     let masked = state.config.load_masked();
     crate::events::config_updated(&app, &masked);
-    // 语言偏好变化：广播给所有窗口重新翻译（main.tsx 的 onAppLanguageChanged），
-    // 并顺带让渲染层把解析后的语种回推给托盘。
+    // 语言偏好变化：先把 `state.language` 同步到新的 setting（zh/en 直接落定；
+    // "system" 清空等待渲染层 navigator 解析后回推），再广播。否则 payload 里
+    // 的 `resolved` 会是旧值，main.tsx 优先信 resolved 就会「切语言不生效」。
     if merged.app.language != previous_language {
+        let setting = merged.app.language.clone();
+        {
+            let mut lang = state.language.lock().unwrap();
+            *lang = if setting.starts_with("zh") {
+                "zh".into()
+            } else if setting.starts_with("en") {
+                "en".into()
+            } else {
+                "system".into()
+            };
+        }
+        {
+            let lang = state.language.lock().unwrap().clone();
+            if lang == "zh" || lang == "en" {
+                crate::tray::set_menu_language(&lang);
+            }
+        }
         let _ = app.emit(
             "app-language-changed",
             serde_json::json!({
-                "setting": merged.app.language,
+                "setting": setting,
                 "resolved": state.language.lock().unwrap().clone(),
             }),
         );

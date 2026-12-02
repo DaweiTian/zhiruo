@@ -364,8 +364,9 @@ pub struct ASRConfig {
     #[serde(default, deserialize_with = "de_lenient_hotwords")]
     pub hotwords: Vec<String>,
     /// 识别语种（`auto` | `zh` | `en`）。官方文档建议明确语种以提升识别
-    /// 准确率；`auto` 为自动检测。非法值由 [`normalize_asr_language`] 归一。
-    #[serde(default = "default_asr_language")]
+    /// 准确率；`auto` 为自动检测。非法值由 [`crate::asr::normalize_asr_language`] 归一。
+    /// 宽容加载见 [`de_lenient_asr_language`]：坏类型不能拖垮整份配置。
+    #[serde(default = "default_asr_language", deserialize_with = "de_lenient_asr_language")]
     pub language: String,
 }
 
@@ -383,6 +384,18 @@ fn default_cloud_dialect() -> String {
 
 fn default_asr_language() -> String {
     "auto".into()
+}
+
+/// `asr.language` 的宽容加载：非字符串 / 未知字面量一律退 `"auto"`
+/// （[`de_lenient_refine_style`] 同一理由：手改配置不能拖垮整份配置——
+/// `load_unlocked` 的 `unwrap_or_default()` 会把单字段坏类型放大成整份
+/// AppConfig 重置）。invoke 边界字符串非法值同样归一 auto。
+fn de_lenient_asr_language<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(crate::asr::normalize_asr_language(value.as_str().unwrap_or("")).to_string())
 }
 
 fn default_true() -> bool {
@@ -550,7 +563,8 @@ where
         let Some(s) = item.as_str() else {
             continue;
         };
-        let trimmed = s.trim();
+        let cleaned: String = s.chars().filter(|c| !c.is_control()).collect();
+        let trimmed = cleaned.trim();
         if trimmed.is_empty() || trimmed.chars().count() > 64 {
             continue;
         }
@@ -1075,7 +1089,8 @@ pub fn normalize_refine_style(raw: &str) -> Option<String> {
 }
 
 /// invoke 边界校验热词表（`asr.hotwords`）：形状非法/超限报错，空串与重复
-/// 静默清洗。上限 100 条 × 64 字符（与 [`normalize_user_glossary`] 同一纪律）。
+/// 静默清洗，控制字符剥除（防热词拼进提示时注入新指令行）。上限 100 条 ×
+/// 64 字符（与 [`normalize_user_glossary`] 同一纪律）。
 pub fn normalize_hotwords(raw: Option<&serde_json::Value>) -> Result<Vec<String>, String> {
     let Some(value) = raw else {
         return Ok(Vec::new());
@@ -1088,7 +1103,8 @@ pub fn normalize_hotwords(raw: Option<&serde_json::Value>) -> Result<Vec<String>
         let s = item
             .as_str()
             .ok_or_else(|| "asr.hotwords must contain only strings".to_string())?;
-        let trimmed = s.trim();
+        let cleaned: String = s.chars().filter(|c| !c.is_control()).collect();
+        let trimmed = cleaned.trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -1352,9 +1368,14 @@ impl ConfigStore {
                         merged.asr.hotwords = normalize_hotwords(Some(v))?;
                     }
                 }
-                if let Some(v) = obj.get("language").and_then(|v| v.as_str()) {
-                    // `auto` | `zh` | `en`；非法值归一为 auto，不整份拒绝。
-                    merged.asr.language = crate::asr::normalize_asr_language(v).to_string();
+                if let Some(v) = obj.get("language") {
+                    // 字符串非法值归一 auto；类型不符（null/数字）也归一 auto
+                    // 而不是忽略，避免手改坏值残留。
+                    if let Some(s) = v.as_str() {
+                        merged.asr.language = crate::asr::normalize_asr_language(s).to_string();
+                    } else if !v.is_null() {
+                        merged.asr.language = "auto".into();
+                    }
                 }
             }
         }
@@ -2054,6 +2075,27 @@ mod tests {
             .merge(&serde_json::json!({ "asr": { "language": "klingon" } }))
             .unwrap();
         assert_eq!(merged.asr.language, "auto");
+    }
+
+    /// `asr.language` 宽容加载：坏类型（null/数字）退 auto，不能让
+    /// `load_unlocked` 的 `unwrap_or_default()` 把整份配置重置。
+    #[test]
+    fn asr_language_deserializes_leniently() {
+        #[derive(serde::Deserialize)]
+        struct Wrapper {
+            #[serde(default)]
+            asr: ASRConfig,
+        }
+        let parse = |raw: &str| -> String {
+            serde_json::from_str::<Wrapper>(raw)
+                .expect("lenient asr.language must deserialize")
+                .asr
+                .language
+        };
+        assert_eq!(parse(r#"{"asr":{"language":"zh"}}"#), "zh");
+        assert_eq!(parse(r#"{"asr":{"language":42}}"#), "auto");
+        assert_eq!(parse(r#"{"asr":{"language":null}}"#), "auto");
+        assert_eq!(parse(r#"{"asr":{}}"#), "auto");
     }
 
     /// 麦克风保温开关：默认开启，micKeepAlive 补丁可关可开，未提及该字段的

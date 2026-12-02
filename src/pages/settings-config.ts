@@ -224,6 +224,26 @@ export function normalizeAsrLanguage(raw?: string): AsrLanguage {
   return 'auto'
 }
 
+/** ASR 段脏检查：决定防抖自动保存是否触发（含 `asr.language`）。 */
+export function isAsrConfigDirty(current: AppConfig['asr'], original: AppConfig['asr']): boolean {
+  return (
+    (current.lowVolumeMode ?? true) !== (original.lowVolumeMode ?? true) ||
+    (current.micKeepAlive ?? true) !== (original.micKeepAlive ?? true) ||
+    (current.microphoneDeviceId ?? '') !== (original.microphoneDeviceId ?? '') ||
+    (current.microphoneDeviceLabel ?? '') !== (original.microphoneDeviceLabel ?? '') ||
+    (current.cloudPreset ?? 'mimo') !== (original.cloudPreset ?? 'mimo') ||
+    (current.cloudDialect ?? 'chat_asr_data_url') !==
+      (original.cloudDialect ?? 'chat_asr_data_url') ||
+    (current.cloudEndpoint ?? '') !== (original.cloudEndpoint ?? '') ||
+    (current.cloudModel ?? '') !== (original.cloudModel ?? '') ||
+    // A stored key is masked as the placeholder in both snapshots, so equal placeholders mean the
+    // key was left untouched; any other difference (including clearing or a new key) is a change.
+    (current.cloudApiKey ?? '') !== (original.cloudApiKey ?? '') ||
+    (current.language ?? 'auto') !== (original.language ?? 'auto') ||
+    JSON.stringify(current.hotwords ?? []) !== JSON.stringify(original.hotwords ?? [])
+  )
+}
+
 /** 注入模式归一：非法值退回 `auto`（与 Rust `normalize_inject_mode` 同一口径）。 */
 export function normalizeInjectConfig(raw?: Partial<InjectConfig>): InjectConfig {
   return {

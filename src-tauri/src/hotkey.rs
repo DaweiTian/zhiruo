@@ -253,9 +253,13 @@ pub fn bind_default_hotkeys<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
         }
         // 静默回退会被用户当成「自定义热键悄悄失效」（0.19 审计）：胶囊软提示
         // + 主窗 toast 各来一次，配置问题必须可见。
-        const MSG: &str = "快捷键绑定失败，已恢复默认热键。";
-        crate::commands::flash_capsule_notice(app, MSG);
-        crate::events::hint(app, &serde_json::json!({ "message": MSG }));
+        let msg = if crate::commands::ui_language(app) == "en" {
+            "Hotkey binding failed; restored the default shortcut."
+        } else {
+            "快捷键绑定失败，已恢复默认热键。"
+        };
+        crate::commands::flash_capsule_notice(app, msg);
+        crate::events::hint(app, &serde_json::json!({ "message": msg }));
     }
     Ok(())
 }
@@ -326,7 +330,13 @@ fn bind_one<R: Runtime>(app: &AppHandle<R>, accelerator: &str, action: &str) -> 
                         if main_window_focused(app) {
                             crate::events::hint(
                                 app,
-                                &serde_json::json!({ "message": "请在其他应用中按住说话。" }),
+                                &serde_json::json!({
+                                    "message": if crate::commands::ui_language(app) == "en" {
+                                        "Hold to talk in another app."
+                                    } else {
+                                        "请在其他应用中按住说话。"
+                                    }
+                                }),
                             );
                             return;
                         }

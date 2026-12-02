@@ -32,10 +32,10 @@ initI18n()
 
     tauriApi.onAppLanguageChanged((snapshot) => {
       const systemLanguage = typeof navigator !== 'undefined' ? navigator.language : undefined
-      const resolved =
-        snapshot?.resolved && snapshot.resolved !== 'system'
-          ? snapshot.resolved
-          : resolveLanguage(snapshot?.setting ?? 'system', systemLanguage)
+      // 始终以 `setting` 为准本地解析：`resolved` 可能是广播前的旧值
+      // （0.20 审计 high——优先信 resolved 导致切语言不生效）。只有
+      // setting 仍是 "system" 时才由 resolveLanguage 借 navigator 落定。
+      const resolved = resolveLanguage(snapshot?.setting ?? 'system', systemLanguage)
       void i18n.changeLanguage(resolved).catch(() => {})
       document.documentElement.lang = resolved
       // 语种落定后回推 Rust：托盘菜单措辞跟着界面语言走。

@@ -54,6 +54,7 @@ import {
 } from '@/shared/llm-config'
 import type {
   AppConfig,
+  AsrLanguage,
   CloudDialect,
   FillerCleanupMode,
   InjectMode,
@@ -153,6 +154,7 @@ function isAsrConfigDirty(current: AppConfig['asr'], original: AppConfig['asr'])
     // A stored key is masked as the placeholder in both snapshots, so equal placeholders mean the
     // key was left untouched; any other difference (including clearing or a new key) is a change.
     (current.cloudApiKey ?? '') !== (original.cloudApiKey ?? '') ||
+    (current.language ?? 'auto') !== (original.language ?? 'auto') ||
     JSON.stringify(current.hotwords ?? []) !== JSON.stringify(original.hotwords ?? [])
   )
 }
@@ -380,6 +382,7 @@ export default function SettingsPage() {
       micKeepAlive: true,
       microphoneDeviceId: '',
       microphoneDeviceLabel: '',
+      language: 'auto',
     },
     llmRefine: defaultLLMRefineConfig,
     hotkey: {
@@ -2043,6 +2046,28 @@ export default function SettingsPage() {
                     placeholder={cloudModelPlaceholder}
                     className="no-drag font-mono"
                   />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="asrLanguage">{t('settings.asrLanguageLabel')}</Label>
+                  <Select
+                    value={config.asr.language ?? 'auto'}
+                    onValueChange={(value) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        asr: { ...prev.asr, language: value as AsrLanguage },
+                      }))
+                    }
+                  >
+                    <SelectTrigger id="asrLanguage" className="no-drag cursor-pointer">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">{t('settings.asrLanguageAuto')}</SelectItem>
+                      <SelectItem value="zh">{t('settings.asrLanguageZh')}</SelectItem>
+                      <SelectItem value="en">{t('settings.asrLanguageEn')}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">{t('settings.asrLanguageHelp')}</p>
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="asrCloudApiKey">

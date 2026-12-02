@@ -363,6 +363,10 @@ pub struct ASRConfig {
     /// [`normalize_hotwords`]。
     #[serde(default, deserialize_with = "de_lenient_hotwords")]
     pub hotwords: Vec<String>,
+    /// 识别语种（`auto` | `zh` | `en`）。官方文档建议明确语种以提升识别
+    /// 准确率；`auto` 为自动检测。非法值由 [`normalize_asr_language`] 归一。
+    #[serde(default = "default_asr_language")]
+    pub language: String,
 }
 
 fn default_cloud_asr_model() -> String {
@@ -375,6 +379,10 @@ fn default_cloud_preset() -> String {
 
 fn default_cloud_dialect() -> String {
     "chat_asr_data_url".into()
+}
+
+fn default_asr_language() -> String {
+    "auto".into()
 }
 
 fn default_true() -> bool {
@@ -394,6 +402,7 @@ impl Default for ASRConfig {
             cloud_preset: default_cloud_preset(),
             cloud_dialect: default_cloud_dialect(),
             hotwords: Vec::new(),
+            language: default_asr_language(),
         }
     }
 }
@@ -1343,6 +1352,10 @@ impl ConfigStore {
                         merged.asr.hotwords = normalize_hotwords(Some(v))?;
                     }
                 }
+                if let Some(v) = obj.get("language").and_then(|v| v.as_str()) {
+                    // `auto` | `zh` | `en`；非法值归一为 auto，不整份拒绝。
+                    merged.asr.language = crate::asr::normalize_asr_language(v).to_string();
+                }
             }
         }
 
@@ -2012,6 +2025,35 @@ mod tests {
             merged.asr.hotwords,
             vec!["芷若".to_string(), "Zhiruo".to_string()]
         );
+    }
+
+    /// 识别语种合并：只认 `auto`/`zh`/`en`（含 locale 后缀），非法值归一为
+    /// `auto` 而不是整份拒绝；未提及该字段时保留已存值。
+    #[test]
+    fn asr_language_merges_and_normalizes() {
+        let root = temp_root("asr-language-merge");
+        let store = ConfigStore {
+            path: root.join("voice-key-config.json"),
+        };
+
+        let merged = store.merge(&serde_json::json!({})).unwrap();
+        assert_eq!(merged.asr.language, "auto");
+
+        let merged = store
+            .merge(&serde_json::json!({ "asr": { "language": "zh-CN" } }))
+            .unwrap();
+        assert_eq!(merged.asr.language, "zh");
+
+        // 未提及的字段保留已存值。
+        let merged = store
+            .merge(&serde_json::json!({ "asr": { "hotwords": ["文晓"] } }))
+            .unwrap();
+        assert_eq!(merged.asr.language, "zh");
+
+        let merged = store
+            .merge(&serde_json::json!({ "asr": { "language": "klingon" } }))
+            .unwrap();
+        assert_eq!(merged.asr.language, "auto");
     }
 
     /// 麦克风保温开关：默认开启，micKeepAlive 补丁可关可开，未提及该字段的

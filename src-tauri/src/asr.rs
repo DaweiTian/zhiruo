@@ -49,12 +49,21 @@ pub fn chat_audio_instruction(preset: &str) -> &'static str {
     }
 }
 
-/// [`chat_audio_instruction`] + 热词提示（功能方案设计 3.2 通道 A）：热词
-/// 写法追加在基础指令之后，让音频理解模型转写时偏向这些写法。仅
-/// `chat_openai_audio` 方言消费 `instruction`，其他方言忽略；无热词时返回
-/// 基础指令的原样拷贝。语言跟随基础指令（doubao 中文、其余英文）。
-pub fn chat_audio_instruction_with_hotwords(preset: &str, hotwords: &[String]) -> String {
-    let base = chat_audio_instruction(preset);
+/// Normalize a recognition-language setting to the `asr_options.language`
+/// vocabulary (`auto` | `zh` | `en`) that MiMo/Qwen accept. Unknown values
+/// (including the empty string) fall back to `auto` so a corrupt config can
+/// never break recognition. Locale suffixes (`zh-CN`, `en_US`) are accepted.
+pub fn normalize_asr_language(language: &str) -> &'static str {
+    let normalized = language.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "zh" | "zh-cn" | "zh_cn" | "chinese" => "zh",
+        "en" | "en-us" | "en_us" | "english" => "en",
+        _ => "auto",
+    }
+}
+
+/// Deduped, trimmed hotword terms (empty entries dropped).
+fn collect_hotword_terms(hotwords: &[String]) -> Vec<&str> {
     let mut seen = std::collections::HashSet::new();
     let mut terms: Vec<&str> = Vec::new();
     for term in hotwords {
@@ -64,25 +73,82 @@ pub fn chat_audio_instruction_with_hotwords(preset: &str, hotwords: &[String]) -
         }
         terms.push(trimmed);
     }
-    if terms.is_empty() {
-        return base.to_string();
+    terms
+}
+
+/// [`chat_audio_instruction`] + 热词提示（功能方案设计 3.2 通道 A）+ 语种提示：
+/// 热词写法追加在基础指令之后，让音频理解模型转写时偏向这些写法；明确语种时
+/// 追加识别语种（官方文档：「明确语种时建议手动指定，提升识别效果」）。仅
+/// `chat_openai_audio` 方言消费 `instruction`，其他方言忽略；无热词且语种为
+/// `auto` 时返回基础指令的原样拷贝。语言跟随基础指令（doubao 中文、其余英文）。
+pub fn chat_audio_instruction_with_hotwords(
+    preset: &str,
+    language: &str,
+    hotwords: &[String],
+) -> String {
+    let base = chat_audio_instruction(preset);
+    let terms = collect_hotword_terms(hotwords);
+    let lang = normalize_asr_language(language);
+    let mut text = base.to_string();
+    if !terms.is_empty() {
+        if preset == "doubao_ark" {
+            text.push_str(&format!(
+                "\n\n若音频中出现与下列词语发音相近的内容，请按下列写法输出：{}。",
+                terms.join("、")
+            ));
+        } else {
+            text.push_str(&format!(
+                "\n\nIf any spoken words sound close to the following terms, \
+                 output these exact spellings: {}.",
+                terms.join(", ")
+            ));
+        }
     }
-    if preset == "doubao_ark" {
+    if lang == "zh" {
+        text.push_str(if preset == "doubao_ark" {
+            "\n\n请按中文识别音频。"
+        } else {
+            "\n\nRecognize the speech as Chinese."
+        });
+    } else if lang == "en" {
+        text.push_str(if preset == "doubao_ark" {
+            "\n\n请按英文识别音频。"
+        } else {
+            "\n\nRecognize the speech as English."
+        });
+    }
+    text
+}
+
+/// Experimental hotword bias for the `chat_asr_data_url` dialect (MiMo / Qwen).
+/// The official `asr_options` schema has no hotword field and content parts are
+/// limited to a single audio input, so the only remaining hook is a `system`
+/// message. Best-effort: gateways that reject or ignore it must not brick
+/// recognition — callers retry once with [`asr_payload_data_url`] and no
+/// hotwords when the first attempt fails at the HTTP layer.
+fn data_url_hotword_system_prompt(language: &str, hotwords: &[String]) -> String {
+    let terms = collect_hotword_terms(hotwords);
+    if terms.is_empty() {
+        return String::new();
+    }
+    if normalize_asr_language(language) == "en" {
         format!(
-            "{base}\n\n若音频中出现与下列词语发音相近的内容，请按下列写法输出：{}。",
-            terms.join("、")
+            "If any spoken words sound close to the following terms, \
+             output these exact spellings: {}. Output only the transcript.",
+            terms.join(", ")
         )
     } else {
         format!(
-            "{base}\n\nIf any spoken words sound close to the following terms, \
-             output these exact spellings: {}.",
-            terms.join(", ")
+            "若音频中出现与下列词语发音相近的内容，请按下列写法输出：{}。仅输出识别文本。",
+            terms.join("、")
         )
     }
 }
 
 /// Everything a cloud request needs. `instruction` is only consumed by the
-/// `chat_openai_audio` dialect; other dialects ignore it.
+/// `chat_openai_audio` dialect; other dialects ignore it. `hotwords` feed the
+/// `chat_openai_audio` instruction suffix and the experimental `system` prompt
+/// on `chat_asr_data_url` (see [`data_url_hotword_system_prompt`]).
 #[derive(Debug, Clone, Copy)]
 pub struct CloudCall<'a> {
     pub api_key: &'a str,
@@ -91,6 +157,7 @@ pub struct CloudCall<'a> {
     pub language: &'a str,
     pub dialect: CloudDialect,
     pub instruction: &'a str,
+    pub hotwords: &'a [String],
 }
 
 /// Encode mono f32 samples (-1.0..1.0) as 16-bit PCM WAV.
@@ -166,24 +233,39 @@ fn audio_data_url(audio_wav: &[u8]) -> Result<String, String> {
 }
 
 /// `chat_asr_data_url` body (MiMo / Qwen): a `data:` URL inside
-/// `input_audio.data`, language in a top-level `asr_options`. Byte-for-byte
-/// identical to the pre-0.5.12 payload.
-fn asr_payload_data_url(model: &str, data_url: &str, language: &str) -> serde_json::Value {
+/// `input_audio.data`, language in a top-level `asr_options`. With empty
+/// `hotwords` the shape is byte-for-byte identical to the pre-0.5.12 payload;
+/// with hotwords an experimental `system` message is prepended (best-effort
+/// spelling bias — see [`data_url_hotword_system_prompt`]).
+fn asr_payload_data_url(
+    model: &str,
+    data_url: &str,
+    language: &str,
+    hotwords: &[String],
+) -> serde_json::Value {
+    let mut messages: Vec<serde_json::Value> = Vec::new();
+    let system = data_url_hotword_system_prompt(language, hotwords);
+    if !system.is_empty() {
+        messages.push(serde_json::json!({ "role": "system", "content": system }));
+    }
+    messages.push(serde_json::json!({
+        "role": "user",
+        "content": [{
+            "type": "input_audio",
+            "input_audio": { "data": data_url }
+        }]
+    }));
     serde_json::json!({
         "model": model,
-        "messages": [{
-            "role": "user",
-            "content": [{
-                "type": "input_audio",
-                "input_audio": { "data": data_url }
-            }]
-        }],
-        "asr_options": { "language": language }
+        "messages": messages,
+        "asr_options": { "language": normalize_asr_language(language) }
     })
 }
 
 /// `chat_openai_audio` body (OpenAI audio chat / Doubao Ark): raw base64 with
 /// an explicit `format`, plus a leading transcription-instruction text part.
+/// The instruction already carries hotword / language hints from
+/// [`chat_audio_instruction_with_hotwords`].
 fn asr_payload_openai_audio(model: &str, raw_b64: &str, instruction: &str) -> serde_json::Value {
     serde_json::json!({
         "model": model,
@@ -204,6 +286,33 @@ fn missing_key_error() -> String {
     "云端 API Key 为空，请到「设置 - 云端识别」填写。".into()
 }
 
+/// Build the chat-dialect payload for one attempt. `with_hotwords` turns off
+/// the experimental `system` message on `chat_asr_data_url` so a failing
+/// gateway can be retried against the legacy shape. `chat_openai_audio` keeps
+/// its instruction (hotwords + language) on every attempt — that channel is
+/// documented audio-understanding prompting, not an experiment.
+fn chat_payload_for(
+    call: &CloudCall<'_>,
+    audio_wav: &[u8],
+    with_hotwords: bool,
+) -> Result<serde_json::Value, String> {
+    Ok(match call.dialect {
+        CloudDialect::ChatAsrDataUrl => {
+            let hotwords: &[String] = if with_hotwords { call.hotwords } else { &[] };
+            asr_payload_data_url(
+                call.model,
+                &audio_data_url(audio_wav)?,
+                call.language,
+                hotwords,
+            )
+        }
+        CloudDialect::ChatOpenaiAudio => {
+            asr_payload_openai_audio(call.model, &audio_base64(audio_wav)?, call.instruction)
+        }
+        CloudDialect::OpenaiTranscribe => unreachable!("handled by caller"),
+    })
+}
+
 /// Cloud ASR, non-streaming. Chat dialects POST `{base}/chat/completions`;
 /// `openai_transcribe` POSTs multipart to `{base}/audio/transcriptions`.
 /// Returns the recognized transcript.
@@ -213,29 +322,25 @@ pub async fn transcribe_cloud(call: &CloudCall<'_>, audio_wav: &[u8]) -> Result<
     }
     // 与 llm 同款守卫：拒绝明文 http 远端，防 bearer key 外带
     crate::llm::require_https_or_localhost(call.base_url)?;
-    let payload = match call.dialect {
-        CloudDialect::OpenaiTranscribe => {
-            return transcribe_openai_transcribe(call, audio_wav).await;
-        }
-        CloudDialect::ChatAsrDataUrl => {
-            asr_payload_data_url(call.model, &audio_data_url(audio_wav)?, call.language)
-        }
-        CloudDialect::ChatOpenaiAudio => {
-            asr_payload_openai_audio(call.model, &audio_base64(audio_wav)?, call.instruction)
-        }
-    };
-
+    if call.dialect == CloudDialect::OpenaiTranscribe {
+        return transcribe_openai_transcribe(call, audio_wav).await;
+    }
     let url = chat_completions_url(call.base_url);
-    let response = crate::state::shared_http_client()
-        .post(&url)
-        .timeout(std::time::Duration::from_secs(120))
-        .bearer_auth(call.api_key)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("云端识别请求失败：{e}"))?;
 
-    let status = response.status();
+    let mut payload = chat_payload_for(call, audio_wav, true)?;
+    let mut response = send_chat_json(&url, call.api_key, &payload).await?;
+    let mut status = response.status();
+    if !status.is_success()
+        && call.dialect == CloudDialect::ChatAsrDataUrl
+        && !call.hotwords.is_empty()
+    {
+        // Experimental hotword `system` message rejected — fall back to the
+        // legacy payload so recognition still works.
+        payload = chat_payload_for(call, audio_wav, false)?;
+        response = send_chat_json(&url, call.api_key, &payload).await?;
+        status = response.status();
+    }
+
     let body: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
 
     if !status.is_success() {
@@ -260,6 +365,21 @@ pub async fn transcribe_cloud(call: &CloudCall<'_>, audio_wav: &[u8]) -> Result<
     Ok(text)
 }
 
+async fn send_chat_json(
+    url: &str,
+    api_key: &str,
+    payload: &serde_json::Value,
+) -> Result<reqwest::Response, String> {
+    crate::state::shared_http_client()
+        .post(url)
+        .timeout(std::time::Duration::from_secs(120))
+        .bearer_auth(api_key)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| format!("云端识别请求失败：{e}"))
+}
+
 /// `openai_transcribe`: multipart `POST {base}/audio/transcriptions`. Always
 /// non-streaming (the endpoint's `stream=true` event shape is not the chat
 /// delta stream). `reqwest` sets the multipart `Content-Type` boundary.
@@ -279,9 +399,11 @@ async fn transcribe_openai_transcribe(
         .text("model", call.model.to_string())
         .text("response_format", "json".to_string());
     // `auto` is the app's internal "detect" sentinel, not a valid ISO code;
-    // omit the field so the endpoint auto-detects.
-    if !call.language.trim().is_empty() && call.language != "auto" {
-        form = form.text("language", call.language.to_string());
+    // omit the field so the endpoint auto-detects. Normalize first so locale
+    // suffixes (`zh-CN`) become the ISO-639-1 code the endpoint expects.
+    let language = normalize_asr_language(call.language);
+    if language != "auto" {
+        form = form.text("language", language.to_string());
     }
 
     let response = crate::state::shared_http_client()
@@ -375,30 +497,27 @@ pub async fn transcribe_cloud_stream(
     }
     // 与 llm 同款守卫：拒绝明文 http 远端，防 bearer key 外带
     crate::llm::require_https_or_localhost(call.base_url)?;
-    let mut payload = match call.dialect {
-        CloudDialect::OpenaiTranscribe => {
-            return transcribe_openai_transcribe(call, audio_wav).await;
-        }
-        CloudDialect::ChatAsrDataUrl => {
-            asr_payload_data_url(call.model, &audio_data_url(audio_wav)?, call.language)
-        }
-        CloudDialect::ChatOpenaiAudio => {
-            asr_payload_openai_audio(call.model, &audio_base64(audio_wav)?, call.instruction)
-        }
-    };
-    payload["stream"] = serde_json::Value::Bool(true);
+    if call.dialect == CloudDialect::OpenaiTranscribe {
+        return transcribe_openai_transcribe(call, audio_wav).await;
+    }
     let url = chat_completions_url(call.base_url);
 
-    let response = crate::state::shared_http_client()
-        .post(&url)
-        .timeout(std::time::Duration::from_secs(120))
-        .bearer_auth(call.api_key)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("云端识别请求失败：{e}"))?;
+    let mut payload = chat_payload_for(call, audio_wav, true)?;
+    payload["stream"] = serde_json::Value::Bool(true);
 
-    let status = response.status();
+    let mut response = send_chat_json(&url, call.api_key, &payload).await?;
+    let mut status = response.status();
+    if !status.is_success()
+        && call.dialect == CloudDialect::ChatAsrDataUrl
+        && !call.hotwords.is_empty()
+    {
+        // Experimental hotword `system` message rejected — retry the legacy
+        // payload so a strict gateway cannot brick recognition.
+        payload = chat_payload_for(call, audio_wav, false)?;
+        payload["stream"] = serde_json::Value::Bool(true);
+        response = send_chat_json(&url, call.api_key, &payload).await?;
+        status = response.status();
+    }
     if !status.is_success() {
         // Error bodies may be JSON or SSE; read raw text for the message.
         let body = response.text().await.unwrap_or_default();
@@ -485,6 +604,7 @@ mod tests {
             language: "auto",
             dialect,
             instruction,
+            hotwords: &[],
         }
     }
 
@@ -508,7 +628,7 @@ mod tests {
     fn data_url_payload_is_byte_identical_to_legacy() {
         let model = "mimo-v2.5-asr";
         let data_url = "data:audio/wav;base64,QUJD";
-        let new = asr_payload_data_url(model, data_url, "auto");
+        let new = asr_payload_data_url(model, data_url, "auto", &[]);
         let old = legacy_payload(model, data_url, "auto");
         assert_eq!(new, old, "structure drifted from the 0.5.11 payload");
         assert_eq!(
@@ -521,6 +641,49 @@ mod tests {
             .pointer("/messages/0/content/0/input_audio/format")
             .is_none());
         assert_eq!(new.pointer("/messages/0/content/1"), None);
+    }
+
+    #[test]
+    fn data_url_payload_hotwords_add_system_message_and_normalize_language() {
+        let model = "mimo-v2.5-asr";
+        let data_url = "data:audio/wav;base64,QUJD";
+        let hotwords = vec![
+            "芷若".to_string(),
+            " 芷若 ".to_string(),
+            "Zhiruo".to_string(),
+        ];
+        let payload = asr_payload_data_url(model, data_url, "zh-CN", &hotwords);
+        assert_eq!(
+            payload
+                .pointer("/asr_options/language")
+                .and_then(|v| v.as_str()),
+            Some("zh")
+        );
+        let system = payload.pointer("/messages/0").unwrap();
+        assert_eq!(
+            system.pointer("/role").and_then(|v| v.as_str()),
+            Some("system")
+        );
+        let text = system.pointer("/content").and_then(|v| v.as_str()).unwrap();
+        assert!(text.contains("芷若"));
+        assert_eq!(text.matches("芷若").count(), 1);
+        assert!(text.contains("Zhiruo"));
+        // Audio part is still the single user content block.
+        let user = payload.pointer("/messages/1").unwrap();
+        assert_eq!(user.pointer("/role").and_then(|v| v.as_str()), Some("user"));
+        assert!(user.pointer("/content/0/input_audio/data").is_some());
+    }
+
+    #[test]
+    fn data_url_payload_empty_hotwords_have_no_system_message() {
+        let payload = asr_payload_data_url(
+            "mimo-v2.5-asr",
+            "data:audio/wav;base64,QUJD",
+            "en",
+            &["   ".to_string()],
+        );
+        assert!(payload.pointer("/messages/0/role").and_then(|v| v.as_str()) != Some("system"));
+        assert_eq!(payload.pointer("/messages/1"), None);
     }
 
     #[test]
@@ -555,13 +718,14 @@ mod tests {
 
     #[test]
     fn hotword_instruction_suffix_only_when_hotwords_present() {
-        let base = chat_audio_instruction_with_hotwords("openai", &[]);
+        let base = chat_audio_instruction_with_hotwords("openai", "auto", &[]);
         assert_eq!(base, "Transcribe this audio.");
-        let base = chat_audio_instruction_with_hotwords("openai", &["   ".to_string()]);
+        let base = chat_audio_instruction_with_hotwords("openai", "auto", &["   ".to_string()]);
         assert_eq!(base, "Transcribe this audio.");
 
         let with_terms = chat_audio_instruction_with_hotwords(
             "openai",
+            "auto",
             &[
                 "芷若".to_string(),
                 " 芷若 ".to_string(),
@@ -576,10 +740,36 @@ mod tests {
 
     #[test]
     fn hotword_instruction_follows_base_language() {
-        let doubao = chat_audio_instruction_with_hotwords("doubao_ark", &["文晓".to_string()]);
+        let doubao =
+            chat_audio_instruction_with_hotwords("doubao_ark", "auto", &["文晓".to_string()]);
         assert!(doubao.contains("仅以文字形式返回识别结果"));
         assert!(doubao.contains("请按下列写法输出"));
         assert!(doubao.contains("文晓"));
+    }
+
+    #[test]
+    fn instruction_appends_explicit_recognition_language() {
+        let zh = chat_audio_instruction_with_hotwords("openai", "zh", &[]);
+        assert!(zh.ends_with("Recognize the speech as Chinese."));
+        let en = chat_audio_instruction_with_hotwords("openai", "en-US", &[]);
+        assert!(en.ends_with("Recognize the speech as English."));
+        let doubao_zh =
+            chat_audio_instruction_with_hotwords("doubao_ark", "zh", &["文晓".to_string()]);
+        assert!(doubao_zh.contains("请按中文识别音频。"));
+        // `auto` adds no language line.
+        let auto = chat_audio_instruction_with_hotwords("openai", "auto", &[]);
+        assert_eq!(auto, "Transcribe this audio.");
+    }
+
+    #[test]
+    fn normalize_asr_language_maps_known_values() {
+        assert_eq!(normalize_asr_language("auto"), "auto");
+        assert_eq!(normalize_asr_language("zh"), "zh");
+        assert_eq!(normalize_asr_language("ZH-CN"), "zh");
+        assert_eq!(normalize_asr_language("en_US"), "en");
+        assert_eq!(normalize_asr_language("english"), "en");
+        assert_eq!(normalize_asr_language("fr"), "auto");
+        assert_eq!(normalize_asr_language(""), "auto");
     }
 
     #[test]

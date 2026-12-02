@@ -15,6 +15,7 @@ import {
   markRefineConnectionValidated,
   normalizeInjectConfig,
   normalizePickerConfig,
+  normalizeAsrLanguage,
   normalizeRendererConfig,
   readRefineFeatureFlags,
   reconcileRefineFeaturesAfterConnectionChange,
@@ -552,5 +553,26 @@ describe('hotwords normalization on load', () => {
   it('defaults to an empty hotword list', () => {
     const normalized = normalizeRendererConfig(createConfig('key'))
     expect(normalized.asr.hotwords).toEqual([])
+  })
+})
+
+describe('asr recognition language normalization', () => {
+  it('maps known values and falls back to auto', () => {
+    expect(normalizeAsrLanguage('zh')).toBe('zh')
+    expect(normalizeAsrLanguage('ZH-CN')).toBe('zh')
+    expect(normalizeAsrLanguage('en_US')).toBe('en')
+    expect(normalizeAsrLanguage('english')).toBe('en')
+    expect(normalizeAsrLanguage('fr')).toBe('auto')
+    expect(normalizeAsrLanguage(undefined)).toBe('auto')
+  })
+
+  it('is applied on load', () => {
+    const config = createConfig('key')
+    const normalized = normalizeRendererConfig({
+      ...config,
+      asr: { ...config.asr, language: 'zh-CN' as never },
+    })
+    expect(normalized.asr.language).toBe('zh')
+    expect(normalizeRendererConfig(createConfig('key')).asr.language).toBe('auto')
   })
 })

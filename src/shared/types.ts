@@ -16,6 +16,9 @@ export type ASRMode = 'classic' | 'streaming'
 /** Wire format for a cloud ASR request (mirrors the Rust `CloudDialect`). */
 export type CloudDialect = 'chat_asr_data_url' | 'chat_openai_audio' | 'openai_transcribe'
 
+/** Recognition language passed to `asr_options.language` (MiMo/Qwen vocabulary). */
+export type AsrLanguage = 'auto' | 'zh' | 'en'
+
 export interface ASRConfig {
   lowVolumeMode?: boolean
   /** 麦克风保温：录音结束后保留麦克风与音频管线，消除下一次录音冷启动的头几秒丢字。 */
@@ -34,6 +37,8 @@ export interface ASRConfig {
   cloudDialect?: CloudDialect
   /** 自定义热词表（人名/术语正词，上限 100 条 × 64 字）；转写与整理工双向纠错。 */
   hotwords?: string[]
+  /** 识别语种（`auto` | `zh` | `en`）；明确语种可提升识别准确率。 */
+  language?: AsrLanguage
 }
 
 export type LLMProvider =

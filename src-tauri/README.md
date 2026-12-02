@@ -539,7 +539,8 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   每次 ensure 经 `harden_picker_window` 顺带关 WebView2 浏览器级
   快捷键，Ctrl+F 走渲染层自建搜索、不弹 WebView 查找栏）。
 - `src/config.rs` - 配置存储（`voice-key-config.json`）。ASR 段含
-  `micKeepAlive`（麦克风保温，默认开）等录音行为开关与 `hotwords` 自定义热词表
+  `micKeepAlive`（麦克风保温，默认开）等录音行为开关、`hotwords` 自定义热词表
+  与 `language` 识别语种（`auto` | `zh` | `en`，官方建议明确语种以提升准确率）
   （100 条 × 64 字，设计 3.2；双通道 = ASR 指令提示 + 精炼 prompt 纠正段）；
   `llmRefine` 段含 `refineStyle` / `refineStyleCustom` 风格预设（设计 3.1，
   `default|email|xiaohongshu|weekly|brief|english-business|custom`，自定义描述
@@ -566,10 +567,12 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   **原子门**（裸 `data\` 不算便携）。渲染层「存储位置」小节走 `get_storage_status` /
   `switch_storage_root` 两个命令。
 - `src/asr.rs` - 通用云端识别：按 `CloudDialect` 分叉请求载荷——`chat_asr_data_url`
-  （MiMo / 千问：`input_audio.data` 传 data URL + 顶层 `asr_options`，与 0.5.11 载荷逐字节
+  （MiMo / 千问：`input_audio.data` 传 data URL + 顶层 `asr_options.language`（经
+  `normalize_asr_language` 归一为 auto/zh/en）；有热词时附实验性 `system` 提示，HTTP
+  失败自动回退无 system 的旧载荷。空热词时与 0.5.11 载荷逐字节
   一致）、`chat_openai_audio`（OpenAI / 豆包 Ark：纯 base64 + `format:"wav"` + 转写指令
   part）、`openai_transcribe`（multipart `{base}/audio/transcriptions`，非流式）。转写指令
-  `chat_audio_instruction_with_hotwords` = 基础指令 + 热词写法提示（设计 3.2 通道 A，
+  `chat_audio_instruction_with_hotwords` = 基础指令 + 热词写法提示 + 语种提示（设计 3.2 通道 A，
   仅 `chat_openai_audio` 消费）。流式
   `transcribe_cloud_stream`（SSE，HUD 边生成边显示；同一增量流另喂
   `inject.rs` 的流式打字机逐段打进焦点）+ 非流式 `transcribe_cloud` 回退；audio

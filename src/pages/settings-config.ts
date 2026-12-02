@@ -8,6 +8,7 @@ import {
 } from '@/shared/llm-config'
 import type {
   AppConfig,
+  AsrLanguage,
   InjectConfig,
   InjectMode,
   LLMRefineConfig,
@@ -196,6 +197,8 @@ export function normalizeRendererConfig(loadedConfig: AppConfig): AppConfig {
       cloudDialect: loadedConfig.asr?.cloudDialect || DEFAULT_CLOUD_DIALECT,
       // 热词表清洗与 `llmRefine.userGlossary` 同一纪律（trim / 去重 / 100 条 × 64 字）。
       hotwords: normalizeUserGlossary(loadedConfig.asr?.hotwords ?? []),
+      // 识别语种：非法值退回 `auto`（与 Rust `normalize_asr_language` 同一口径）。
+      language: normalizeAsrLanguage(loadedConfig.asr?.language),
     },
     llmRefine: normalizeLLMRefineConfig(loadedConfig.llmRefine),
     translation: {
@@ -212,6 +215,14 @@ export function normalizeRendererConfig(loadedConfig: AppConfig): AppConfig {
 
 const PICKER_FOCUS_ACTIONS: readonly PickerFocusAction[] = ['snippets', 'clipboard', 'both', 'hub']
 const INJECT_MODES: readonly InjectMode[] = ['auto', 'paste', 'type', 'clipboard']
+
+/** 识别语种归一：非法值退回 `auto`（与 Rust `normalize_asr_language` 同一口径）。 */
+export function normalizeAsrLanguage(raw?: string): AsrLanguage {
+  const value = (raw ?? '').trim().toLowerCase()
+  if (value === 'zh' || value === 'zh-cn' || value === 'zh_cn' || value === 'chinese') return 'zh'
+  if (value === 'en' || value === 'en-us' || value === 'en_us' || value === 'english') return 'en'
+  return 'auto'
+}
 
 /** 注入模式归一：非法值退回 `auto`（与 Rust `normalize_inject_mode` 同一口径）。 */
 export function normalizeInjectConfig(raw?: Partial<InjectConfig>): InjectConfig {

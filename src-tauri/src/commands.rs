@@ -1212,15 +1212,17 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
         // so the borrow outlives the struct.
         let instruction = asr::chat_audio_instruction_with_hotwords(
             &config.asr.cloud_preset,
+            &config.asr.language,
             &config.asr.hotwords,
         );
         let call = asr::CloudCall {
             api_key: &api_key,
             base_url: &base,
             model: &model,
-            language: "auto",
+            language: &config.asr.language,
             dialect,
             instruction: &instruction,
+            hotwords: &config.asr.hotwords,
         };
         match dialect {
             // The transcriptions endpoint has no chat delta stream: non-stream only.
@@ -1316,15 +1318,17 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
         }
         let instruction = asr::chat_audio_instruction_with_hotwords(
             &config.asr.cloud_preset,
+            &config.asr.language,
             &config.asr.hotwords,
         );
         let call = asr::CloudCall {
             api_key: &api_key,
             base_url: &base,
             model: &model,
-            language: "auto",
+            language: &config.asr.language,
             dialect,
             instruction: &instruction,
+            hotwords: &config.asr.hotwords,
         };
         asr::transcribe_cloud(&call, &audio).await?
     };

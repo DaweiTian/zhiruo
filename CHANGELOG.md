@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.22.2](https://github.com/DaweiTian/zhiruo/compare/v0.22.0...v0.22.2) (2026-12-05)
+
+选区 Hub 续：替换结果留剪贴板兜底不可编辑区域、解释说明按 Markdown 排版。
+
+### Features
+
+- **hub:** 翻译 / 润色替换结果留在剪贴板（`ClipboardGuard::retain_written` 不再恢复原剪贴板）——选中区域可能不可编辑、模拟粘贴看不见效果，结果留剪贴板供 Ctrl+V 手动粘贴；选区漂移 / 粘贴失败文案点明去处 ([9ff28d2](https://github.com/DaweiTian/zhiruo/commit/9ff28d2ddff8b2e1e33089d6a3c2635a7b70458c))
+- **hub:** 解释说明结果按 Markdown 结构渲染（`react-markdown` + `remark-gfm`：标题 / 列表 / 代码 / 引用 / 表格），不再是原始 Markdown 符号；链接禁止跳转防顶走弹窗 webview ([9ff28d2](https://github.com/DaweiTian/zhiruo/commit/9ff28d2ddff8b2e1e33089d6a3c2635a7b70458c))
+
 ### [0.22.0](https://github.com/DaweiTian/zhiruo/compare/v0.21.0...v0.22.0) (2026-12-05)
 
 选区 Hub 批次：空选区不再弹无作用的圆环浮窗、解释结果卡片放大、翻译可选目标语言。

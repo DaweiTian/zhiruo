@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.22.5](https://github.com/DaweiTian/zhiruo/compare/v0.22.2...v0.22.5) (2026-12-06)
+
+UI 修正批次：侧栏折叠按钮吸附分界线、hub 空选区提醒更短更准、科幻主题描边去蓝调。
+
+### Bug Fixes
+
+- **ux:** 折叠/展开按钮改 36×14 窄圆角竖条半压侧栏右缘（= 卡片左边界），不再向内容区凸出圆把手；主内容左 gutter 并入侧栏宽度（折叠 60 / 展开 232），折叠态图标在可见条带里真正居中，卡片位置两态不变 ([201a299](https://github.com/DaweiTian/zhiruo/commit/201a29994be68187df32e637fc122c17b16f83d0))
+- **hub:** 空选区轻提醒文案改「没有选中任何内容」，停留 2s → 0.5s（`NOTICE_EMPTY_MS`）([201a299](https://github.com/DaweiTian/zhiruo/commit/201a29994be68187df32e637fc122c17b16f83d0))
+- **ux:** 科幻主题 `--border` / `--input` / `--sidebar-border` 去蓝调并调暗（原 `oklch(0.3 0.03 255)` 偏蓝，主内容卡片顶边被读作「应用顶部的蓝色边框线」）([201a299](https://github.com/DaweiTian/zhiruo/commit/201a29994be68187df32e637fc122c17b16f83d0))
+
 ### [0.22.2](https://github.com/DaweiTian/zhiruo/compare/v0.22.0...v0.22.2) (2026-12-05)
 
 选区 Hub 续：替换结果留剪贴板兜底不可编辑区域、解释说明按 Markdown 排版。

@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.22.0](https://github.com/DaweiTian/zhiruo/compare/v0.21.0...v0.22.0) (2026-12-05)
+
+选区 Hub 批次：空选区不再弹无作用的圆环浮窗、解释结果卡片放大、翻译可选目标语言。
+
+### Features
+
+- **hub:** 空选区 / 捕获失败 / 选区任务占用不弹圆环——只留约 2s 轻提醒胶囊（整窗点穿）后自动藏窗，会话回滚后侧键可立即重试；`notice` 载荷 + `NOTICE_TICK` 代际防陈旧定时器误藏新窗口 ([bf1c462](https://github.com/DaweiTian/zhiruo/commit/bf1c462a2697da72c4beb27824fb8ff613f41a82))
+- **hub:** 解释说明结果卡片放大——出结果前把 hub 窗口放大到 420（下次打开复位 260）按原锚点钳位，卡片撑满视口、正文滚动显示，不再挤在 150px 小条里截断；圆环 SVG 固定逻辑尺寸不随窗口拉伸 ([bf1c462](https://github.com/DaweiTian/zhiruo/commit/bf1c462a2697da72c4beb27824fb8ff613f41a82))
+- **hub:** 翻译扇区先弹目标语言选择器（`TARGET_LANGUAGES` 两列网格，设置里的默认语言高亮），选定语言经 `run_selection_hub_action` 的 `targetLanguage` 透传，不再固定翻成默认语言 ([bf1c462](https://github.com/DaweiTian/zhiruo/commit/bf1c462a2697da72c4beb27824fb8ff613f41a82))
+
 ### [0.21.0](https://github.com/DaweiTian/zhiruo/compare/v0.20.0...v0.21.0) (2026-12-02)
 
 识别准确性批次：语种可指定、热词实验通道；五轮审查修复语言即时生效与回退/注入问题。

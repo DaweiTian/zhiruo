@@ -92,8 +92,8 @@ html[data-theme='scifi'],
   --destructive-foreground: oklch(1 0 0);
   --success: oklch(0.75 0.15 155);
   --warning: oklch(0.8 0.13 80);
-  --border: oklch(0.3 0.03 255);
-  --input: oklch(0.3 0.03 255);
+  --border: oklch(0.27 0.01 255);
+  --input: oklch(0.27 0.01 255);
   --ring: oklch(0.79 0.13 195);
   --chart-1: oklch(0.79 0.13 195);
   --chart-2: oklch(0.71 0.12 195);
@@ -106,7 +106,7 @@ html[data-theme='scifi'],
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: oklch(0.28 0.055 200);
   --sidebar-accent-foreground: oklch(0.88 0.09 190);
-  --sidebar-border: oklch(0.3 0.03 255);
+  --sidebar-border: oklch(0.27 0.01 255);
   --sidebar-ring: oklch(0.79 0.13 195);
   --radius: 0.5rem;
 }

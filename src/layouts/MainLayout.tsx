@@ -77,11 +77,13 @@ export default function MainLayout({ children, currentRoute }: MainLayoutProps) 
 
       <div className="flex flex-1 overflow-hidden">
         {/* 左侧边栏与折叠按钮容器，作为一个整体悬浮在主内容之上 */}
+        {/* 几何：主内容的左 gutter（原 main pl-3）并入侧栏宽度——折叠态图标才在
+            可见侧栏条带里真正居中；aside 右缘即主内容卡片左边界（分界线）。 */}
         <div className="relative z-20 flex shrink-0">
           <aside
             className={cn(
               'relative flex h-full flex-col bg-sidebar pb-4 transition-[width,padding] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
-              collapsed ? 'w-12 overflow-hidden px-0' : 'w-[220px] overflow-hidden px-3.5',
+              collapsed ? 'w-[60px] overflow-hidden' : 'w-[232px] overflow-hidden pl-3.5 pr-3',
             )}
           >
             <div className="flex flex-1 flex-col">
@@ -177,29 +179,27 @@ export default function MainLayout({ children, currentRoute }: MainLayoutProps) 
             <ChangelogDialog open={changelogOpen} onOpenChange={setChangelogOpen} />
           </aside>
 
-          {/* 折叠/展开按钮 - 圆心落在用户感知的侧栏右边界（主内容卡片左边界） */}
-          {/* 几何说明：aside 右缘到主内容卡片左边框之间有 p-3（0.75rem）的 gutter， */}
-          {/* 且该 gutter 与侧栏同色（bg-sidebar），导致 aside 右缘不可见； */}
-          {/* 因此按钮向右再偏移 0.75rem，使圆心与卡片左边界对齐，左半压在侧栏列、 */}
-          {/* 右半悬于主内容区。放在 aside 外侧避免 overflow-hidden 裁剪；z-50 保证在主内容之上。 */}
+          {/* 折叠/展开按钮：窄圆角竖条，吸附在侧栏与主内容的分界线（卡片左边界）上 */}
+          {/* 几何：aside 右缘 = 卡片左边界（gutter 已并入侧栏），按钮半压分界线
+              （translate-x-1/2），不再向内容区凸出圆形把手、不给侧栏添宽度感。 */}
           <button
             type="button"
             onClick={toggleCollapsed}
             aria-label={t(collapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')}
             title={t(collapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')}
             aria-expanded={!collapsed}
-            className="no-drag absolute right-0 top-1/2 z-50 flex h-6 w-6 -translate-y-1/2 translate-x-[calc(50%_+_0.75rem)] cursor-pointer items-center justify-center rounded-full border border-primary/20 bg-primary text-primary-foreground shadow-md transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+            className="no-drag absolute right-0 top-1/2 z-50 flex h-9 w-3.5 -translate-y-1/2 translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-primary/20 bg-primary text-primary-foreground shadow-md transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
           >
             {collapsed ? (
-              <ChevronRight className="h-3.5 w-3.5" strokeWidth={2.5} />
+              <ChevronRight className="h-2.5 w-2.5" strokeWidth={2.5} />
             ) : (
-              <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2.5} />
+              <ChevronLeft className="h-2.5 w-2.5" strokeWidth={2.5} />
             )}
           </button>
         </div>
 
-        {/* 右侧内容 */}
-        <main className="flex-1 p-3">
+        {/* 右侧内容（左 gutter 已并入侧栏，这里只留上/右/下边距） */}
+        <main className="flex-1 py-3 pr-3">
           <div className="h-full overflow-hidden rounded-2xl border bg-background">
             <div className="vk-scroll h-full overflow-auto">{children}</div>
           </div>

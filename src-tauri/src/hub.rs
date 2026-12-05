@@ -15,7 +15,7 @@
 //!
 //! 时序：唤出 → 落位显窗（仅轻提醒胶囊形态）→ 哨兵捕获选区（`translate::capture_selection_text`，文本
 //! 暂存 [`HUB_SELECTION`]）→ **有选区才展开圆环**（ready，选区预览随行）；选区
-//! 为空 / 捕获失败 / 选区任务占用**不弹圆环**，只留约 2s 的锚点旁轻提醒后自动
+//! 为空 / 捕获失败 / 选区任务占用**不弹圆环**，只留 0.5s 的锚点旁轻提醒后自动
 //! 收窗（[`start_notice`]），用户可立即重试（会话已回滚，侧键是打开而非 toggle
 //! 收起）。动作点击后走 `translate::run_with_text` 输出；翻译动作先由渲染层出
 //! 目标语言选择器，语言随 `run_selection_hub_action` 的 `target_language` 透传。
@@ -55,8 +55,8 @@ pub const HUB_CARD_WINDOW_SIZE: f64 = 420.0;
 /// 替换成功后「已替换」提示的停留时长，随后自动收起 hub。
 const DONE_FLASH_MS: u64 = 900;
 
-/// 「未检测到选区」轻提醒停留时长（产品定的 2s 左右），随后自动藏窗。
-const NOTICE_EMPTY_MS: u64 = 2000;
+/// 「未检测到选区」轻提醒停留时长（产品定的 0.5s，原先 2s 偏长），随后自动藏窗。
+const NOTICE_EMPTY_MS: u64 = 500;
 
 /// 捕获失败 / 选区任务占用类轻提醒停留时长（文案更长，多留半秒）。
 const NOTICE_ERROR_MS: u64 = 2500;
@@ -339,7 +339,7 @@ pub async fn open_hub<R: Runtime>(
             hub_status(app, "ready", json!({ "preview": preview }));
         }
         Ok(None) => {
-            // 空选区不弹圆环浮窗：回滚会话（侧键可立即重试），只留 2s 轻提醒。
+            // 空选区不弹圆环浮窗：回滚会话（侧键可立即重试），只留 0.5s 轻提醒。
             rollback_open(gen);
             start_notice(app, "empty", json!({}), NOTICE_EMPTY_MS);
         }

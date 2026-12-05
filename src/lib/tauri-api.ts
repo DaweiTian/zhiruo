@@ -81,7 +81,7 @@ export interface HubUpdatePayload {
   message?: string
   /**
    * 轻提醒形态（capturing / empty / 捕获期 error 携带）：只画锚点旁的状态
-   * 胶囊，**不画圆环**。空选区不再弹出无作用的圆环浮窗，约 2s 后自动收窗。
+   * 胶囊，**不画圆环**。空选区不再弹出无作用的圆环浮窗，0.5s 后自动收窗。
    */
   notice?: boolean
 }

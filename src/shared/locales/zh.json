@@ -564,7 +564,7 @@
     "close": "关闭",
     "cancel": "取消",
     "pickLanguage": "翻译为",
-    "emptySelection": "选取没有任何内容",
+    "emptySelection": "没有选中任何内容",
     "error": "处理失败"
   },
   "picker": {

@@ -482,7 +482,7 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
 - `src/hub.rs` - 选区快捷动作 hub 编排（右键常驻胶囊 / 侧键落点「快捷 Hub」
   （`picker.x1Action`/`x2Action` 取 `hub`）唤出的圆环动作面板）：
   打开即哨兵捕获选区（`translate::capture_selection_text`，文本暂存供动作点击
-  使用）。**空选区 / 捕获失败不弹圆环**：回滚会话后只留约 2s 的轻提醒胶囊
+  使用）。**空选区 / 捕获失败不弹圆环**：回滚会话后只留 0.5s 的轻提醒胶囊
   （`start_notice`，载荷 `notice: true`，整窗 `set_ignore_cursor_events` 点穿）
   再自动藏窗，侧键可立即重试（会话已回滚，是打开而非 toggle 收起）；`NOTICE_TICK`
   代际保证提醒期间重开不被陈旧定时器藏窗。`hub-update` 事件状态流（capturing →

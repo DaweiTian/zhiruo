@@ -15,7 +15,7 @@
  *
  * 状态流由 Rust `hub-update` 驱动：capturing / empty / 捕获期 error 为
  * **轻提醒形态**（`notice: true`，整窗点穿、只画状态胶囊，不画圆环——
- * 空选区绝不弹一张无作用的圆环浮窗，约 2s 后 Rust 自动藏窗）；有选区才
+ * 空选区绝不弹一张无作用的圆环浮窗，0.5s 后 Rust 自动藏窗）；有选区才
  * 进 ready 展开圆环 → processing → done（改写类，稍后自动收起）/ result
  * （解释类，展示卡片；Rust 会把窗口放大到 `HUB_CARD_WINDOW_SIZE`，卡片
  * 撑满窗口内边距，长文案滚动而非截断）。
@@ -296,7 +296,7 @@ export function Hub() {
     switch (state.status) {
       case 'capturing':
         return t('hub.capturing')
-      // 空选区：轻提醒文案（Rust 约 2s 后自动藏窗，不弹圆环）。
+      // 空选区：轻提醒文案（Rust 0.5s 后自动藏窗，不弹圆环）。
       case 'empty':
         return state.message || t('hub.emptySelection')
       case 'processing':

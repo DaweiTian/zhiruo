@@ -27,6 +27,8 @@
  */
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { toast } from 'sonner'
 import {
   buildHubSectors,
@@ -83,6 +85,112 @@ const ACTION_LABEL_KEY: Record<HubAction, string> = {
   translate: 'hub.translate',
   polish: 'hub.polish',
   explain: 'hub.explain',
+}
+
+/**
+ * 解释结果的 Markdown 排版映射：LLM 返回的是 Markdown 源码，按结构渲染成
+ * 好读的富文本（标题 / 列表 / 代码 / 引用 / 表格），而不是一坨原始符号。
+ * 链接**禁止跳转**——hub 是非激活弹窗，点了会把 webview 顶走，只保留标题提示。
+ */
+const markdownComponents: Components = {
+  h1: ({ node: _node, children, ...props }) => (
+    <h1 className="mb-2 mt-3 text-[14px] font-semibold text-foreground first:mt-0" {...props}>
+      {children}
+    </h1>
+  ),
+  h2: ({ node: _node, children, ...props }) => (
+    <h2 className="mb-1.5 mt-2.5 text-[13px] font-semibold text-foreground first:mt-0" {...props}>
+      {children}
+    </h2>
+  ),
+  h3: ({ node: _node, children, ...props }) => (
+    <h3 className="mb-1 mt-2 text-[12px] font-semibold text-foreground first:mt-0" {...props}>
+      {children}
+    </h3>
+  ),
+  p: ({ node: _node, children, ...props }) => (
+    <p className="mb-2 last:mb-0" {...props}>
+      {children}
+    </p>
+  ),
+  ul: ({ node: _node, children, ...props }) => (
+    <ul className="mb-2 list-disc space-y-0.5 pl-5" {...props}>
+      {children}
+    </ul>
+  ),
+  ol: ({ node: _node, children, ...props }) => (
+    <ol className="mb-2 list-decimal space-y-0.5 pl-5" {...props}>
+      {children}
+    </ol>
+  ),
+  li: ({ node: _node, children, ...props }) => (
+    <li className="break-words" {...props}>
+      {children}
+    </li>
+  ),
+  strong: ({ node: _node, children, ...props }) => (
+    <strong className="font-semibold text-foreground" {...props}>
+      {children}
+    </strong>
+  ),
+  a: ({ node: _node, children, href, ...props }) => (
+    <a
+      className="text-primary underline underline-offset-2"
+      href={href}
+      title={href}
+      onClick={(event) => event.preventDefault()}
+      {...props}
+    >
+      {children}
+    </a>
+  ),
+  blockquote: ({ node: _node, children, ...props }) => (
+    <blockquote className="my-2 border-l-2 border-border pl-3 text-muted-foreground" {...props}>
+      {children}
+    </blockquote>
+  ),
+  hr: ({ node: _node, ...props }) => <hr className="my-3 border-border" {...props} />,
+  pre: ({ node: _node, children, ...props }) => (
+    <pre
+      className="my-2 overflow-x-auto rounded-lg bg-muted/70 p-2.5 text-[11px] leading-relaxed"
+      {...props}
+    >
+      {children}
+    </pre>
+  ),
+  code: ({ node: _node, className, children, ...props }) => {
+    // 围栏代码块（带 language-* 类名）跟 pre 配对，不再套行内底色。
+    const fenced = typeof className === 'string' && className.length > 0
+    return (
+      <code
+        className={
+          fenced
+            ? 'block whitespace-pre font-mono'
+            : 'rounded bg-muted/70 px-1 py-0.5 font-mono text-[11px]'
+        }
+        {...props}
+      >
+        {children}
+      </code>
+    )
+  },
+  table: ({ node: _node, children, ...props }) => (
+    <div className="my-2 overflow-x-auto">
+      <table className="w-full border-collapse text-[11px]" {...props}>
+        {children}
+      </table>
+    </div>
+  ),
+  th: ({ node: _node, children, ...props }) => (
+    <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium" {...props}>
+      {children}
+    </th>
+  ),
+  td: ({ node: _node, children, ...props }) => (
+    <td className="border border-border px-2 py-1" {...props}>
+      {children}
+    </td>
+  ),
 }
 
 export function Hub() {
@@ -360,8 +468,12 @@ export function Hub() {
           onClick={(event) => event.stopPropagation()}
         >
           <div className="text-xs font-medium">{t('hub.explainTitle')}</div>
-          <div className="mt-2 flex-1 overflow-y-auto whitespace-pre-wrap text-[12px] leading-relaxed text-foreground/85">
-            {state.result}
+          {/* 解释结果按 Markdown 排版渲染（标题 / 列表 / 代码 / 表格），
+              正文 flex-1 滚动，不截断。 */}
+          <div className="mt-2 flex-1 overflow-y-auto break-words text-[12px] leading-relaxed text-foreground/85">
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+              {state.result}
+            </ReactMarkdown>
           </div>
           <div className="mt-3 flex shrink-0 justify-end gap-2">
             <button

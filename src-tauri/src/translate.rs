@@ -4,7 +4,10 @@
 //! 移植自原 Electron 蓝本 translator.ts（electron/ 已删除，此处仅保留来源说明）：
 //! 用「剪贴板哨兵 + 模拟 Ctrl+C + 轮询读取」判定是否真的选中了文字；`ClipboardGuard`
 //! 的 `Drop` 在**每条**退出路径（成功 / 错误提前返回 / 意外 panic 展开）恢复剪贴板
-//! 原始内容，绝不把哨兵或译文泄漏在剪贴板里。快照是三态的：`Text` 恢复原文本、
+//! 原始内容，绝不把**哨兵**泄漏在剪贴板里。**替换类结果例外**：调用方在写入译文 /
+//! 润色结果后调用 [`ClipboardGuard::retain_written`]，Drop 不再恢复原剪贴板——
+//! 选中区域可能不可编辑（粘贴看不见效果），结果留在剪贴板供用户手动粘贴
+//! （产品拍板 0.22）。快照是三态的：`Text` 恢复原文本、
 //! `Empty` 恢复为空（清掉哨兵）、`Unreadable` **跳过恢复**（覆写从未快照到的内容
 //! 等于毁掉用户剪贴板），只在当前内容仍是我们的哨兵/译文残留时才清理。所有失败
 //! 路径都通过 `error` 事件
@@ -108,6 +111,9 @@ pub(crate) struct ClipboardGuard {
     /// 最近一次**经由本守卫**写入剪贴板的文本（哨兵 / 译文）：恢复不可用时用它
     /// 识别"当前内容是我们自己的残留"，只清理我们写过的东西。
     last_written: Option<String>,
+    /// 为 true 时 Drop **不恢复**原剪贴板：替换类结果要留在剪贴板（选中区域
+    /// 可能不可编辑，用户需手动粘贴）。见 [`ClipboardGuard::retain_written`]。
+    retain_written: bool,
 }
 
 impl ClipboardGuard {
@@ -125,6 +131,7 @@ impl ClipboardGuard {
         Self {
             original,
             last_written: None,
+            retain_written: false,
         }
     }
 
@@ -134,10 +141,22 @@ impl ClipboardGuard {
         self.last_written = Some(text.to_string());
         Ok(())
     }
+
+    /// Drop 时保留本守卫写入的最后内容，**不**恢复原剪贴板：替换类动作的
+    /// 译文 / 润色结果要留给用户（选中区域可能不可编辑，模拟粘贴不见效时
+    /// 还能 Ctrl+V 手动粘贴）。与 [`Self::write_owned`] 连用。
+    pub(crate) fn retain_written(&mut self) {
+        self.retain_written = true;
+    }
 }
 
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
+        if self.retain_written {
+            // 结果留给用户：原剪贴板不恢复（含 Unreadable 的残留清理——残留
+            // 此刻正是要保留的结果）。
+            return;
+        }
         match &self.original {
             ClipboardSnapshot::Text(text) => {
                 if let Err(e) = write_clipboard_text(text) {
@@ -444,23 +463,41 @@ pub(crate) async fn run_with_text<R: Runtime>(
         return Ok(processed);
     }
 
+    // 剥控制字符再写回（ESC 序列逐字键入终端是注入面，0.15 审计）。
+    let processed = crate::inject::strip_control_chars(&processed);
+
     // 粘贴前复查选区未变（蓝本 `confirmSelectionStillMatches`）：防止 LLM
-    // 往返期间焦点 / 选区漂移后把结果贴到错误位置。
-    match capture_selection(guard).await? {
-        Some(current) if normalize_line_endings(&current) == normalize_line_endings(original) => {}
-        _ => {
-            return Err("选中内容已变化或已取消，为避免误替换未写回结果，请重新选中后重试。".into())
+    // 往返期间焦点 / 选区漂移后把结果贴到错误位置。复查经哨兵覆盖剪贴板，
+    // 结果必须在复查**之后**写回。
+    let recheck = capture_selection(guard).await;
+    let matched = match &recheck {
+        Ok(Some(current)) => {
+            normalize_line_endings(current) == normalize_line_endings(original)
         }
+        _ => false,
+    };
+
+    // 替换类结果一律留在剪贴板（产品拍板 0.22）：选中区域可能不可编辑，
+    // 模拟粘贴看不见效果时用户可直接 Ctrl+V 手动粘贴；此后 Drop 不再恢复
+    // 原剪贴板。写入经守卫，Drop 才认得它是我们的残留。
+    guard.write_owned(&processed)?;
+    guard.retain_written();
+    if !matched {
+        let hint = "处理结果已留在剪贴板，可手动粘贴。";
+        return Err(match recheck {
+            Ok(_) => format!(
+                "选中内容已变化或已取消，为避免误替换未写回结果，请重新选中后重试；{hint}"
+            ),
+            Err(e) => format!("复查选区失败（{e}），未写回结果；{hint}"),
+        });
     }
 
-    // 剥控制字符再写回（ESC 序列逐字键入终端是注入面，0.15 审计）；
-    // 结果写入剪贴板（经守卫，Drop 才认得它是我们的残留）→ 模拟粘贴覆盖
-    // 选区 → 等 GUI 消费；随后 `guard` 的 Drop 把剪贴板换回原内容（成功路径
-    // 同样恢复）。
-    let processed = crate::inject::strip_control_chars(&processed);
-    guard.write_owned(&processed)?;
+    // 模拟粘贴覆盖选区 → 等 GUI 消费。失败时结果仍在剪贴板（retain_written），
+    // 错误文案点明手动粘贴去处。
     tokio::time::sleep(Duration::from_millis(CLIPBOARD_WRITE_DELAY_MS)).await;
-    inject::simulate_paste().map_err(|e| format!("模拟粘贴按键失败，结果未写回：{e}"))?;
+    inject::simulate_paste().map_err(|e| {
+        format!("模拟粘贴按键失败，未替换选区（结果已留在剪贴板，可手动粘贴）：{e}")
+    })?;
     tokio::time::sleep(Duration::from_millis(GUI_PASTE_SETTLE_DELAY_MS)).await;
 
     // 原文进历史（可回溯）；**粘贴成功后**再记——写史在前会在 paste 失败时

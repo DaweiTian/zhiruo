@@ -79,6 +79,11 @@ export interface HubUpdatePayload {
   result?: string
   /** 失败提示（error 时携带）。 */
   message?: string
+  /**
+   * 轻提醒形态（capturing / empty / 捕获期 error 携带）：只画锚点旁的状态
+   * 胶囊，**不画圆环**。空选区不再弹出无作用的圆环浮窗，约 2s 后自动收窗。
+   */
+  notice?: boolean
 }
 
 /** 最近剪贴板条目（自建环形缓冲，最新在前）。 */
@@ -323,7 +328,9 @@ export const tauriApi = {
       centerY: center?.y ?? null,
     }),
   closeSelectionHub: () => invoke('close_selection_hub'),
-  runSelectionHubAction: (action: string) => invoke('run_selection_hub_action', { action }),
+  /** `targetLanguage` 仅翻译动作：hub 语言选择器选定的目标语言（可选）。 */
+  runSelectionHubAction: (action: string, targetLanguage?: string) =>
+    invoke('run_selection_hub_action', { action, targetLanguage: targetLanguage ?? null }),
   copyText: (text: string) => invoke('copy_text', { text }),
   onHubUpdate: (cb: (payload: HubUpdatePayload) => void): Unsub => listenAsync('hub-update', cb),
 

@@ -562,6 +562,9 @@
     "copied": "Copied",
     "copyFailed": "Copy failed",
     "close": "Close",
+    "cancel": "Cancel",
+    "pickLanguage": "Translate to",
+    "emptySelection": "No text selected",
     "error": "Failed"
   },
   "picker": {

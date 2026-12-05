@@ -2502,9 +2502,16 @@ pub async fn close_selection_hub(app: AppHandle) -> Result<(), String> {
 }
 
 /// hub 动作点击：`action` ∈ `translate` / `polish` / `explain`（非法值报错）。
+/// `target_language`：翻译动作的目标语言（hub 语言选择器，可选）；省略回退
+/// 设置里的目标语言。命令边界不可信：语言串在 `hub::run_hub_action` 夹长度 +
+/// 剔控制字符。
 #[tauri::command]
-pub async fn run_selection_hub_action(app: AppHandle, action: String) -> Result<(), String> {
-    crate::hub::run_hub_action(&app, &action).await;
+pub async fn run_selection_hub_action(
+    app: AppHandle,
+    action: String,
+    target_language: Option<String>,
+) -> Result<(), String> {
+    crate::hub::run_hub_action(&app, &action, target_language).await;
     Ok(())
 }
 

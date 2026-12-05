@@ -13,10 +13,16 @@
 //! 随 `hub-update` 载荷下发，渲染层据此偏移圆环 SVG。贴边时窗口不再半出屏，
 //! 状态文字 / 结果卡片始终完整可见（旧布局把文字裁进屏外）。
 //!
-//! 时序：唤出 → 立刻哨兵捕获选区（`translate::capture_selection_text`，文本
-//! 暂存 [`HUB_SELECTION`]）→ 动作点击后走 `translate::run_with_text` 输出。
+//! 时序：唤出 → 落位显窗（仅轻提醒胶囊形态）→ 哨兵捕获选区（`translate::capture_selection_text`，文本
+//! 暂存 [`HUB_SELECTION`]）→ **有选区才展开圆环**（ready，选区预览随行）；选区
+//! 为空 / 捕获失败 / 选区任务占用**不弹圆环**，只留约 2s 的锚点旁轻提醒后自动
+//! 收窗（[`start_notice`]），用户可立即重试（会话已回滚，侧键是打开而非 toggle
+//! 收起）。动作点击后走 `translate::run_with_text` 输出；翻译动作先由渲染层出
+//! 目标语言选择器，语言随 `run_selection_hub_action` 的 `target_language` 透传。
 //! 捕获放在打开时而不是点击时，是为了当场给出「未检测到选区」提示与选区预览；
 //! 改写类输出前 `run_with_text` 会复查选区未变，选区漂移绝不误替换。
+//! 解释类结果文案长：出结果前把窗口放大到 [`HUB_CARD_WINDOW_SIZE`]（[`set_card_mode`]），
+//! 结果卡片才有完整视口；下次打开复位回 [`HUB_WINDOW_SIZE`]。
 //! 捕获与动作都持有 `translate::BusyGuard`，与翻译快捷键共用同一把互斥。
 //!
 //! 开关时序照 `picker.rs` 的代际纪律：打开序列由 [`OPEN_LOCK`] 串行（hub
@@ -39,11 +45,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use tauri::{AppHandle, Manager, Runtime};
 
-/// hub 窗口逻辑尺寸（正方形）：完整圆环 + 解释结果卡片都落在窗口内。
+/// hub 窗口逻辑尺寸（正方形）：圆环面板形态（三扇区 + 浮动信息）。
 pub const HUB_WINDOW_SIZE: f64 = 260.0;
+
+/// 解释结果卡片形态的窗口逻辑尺寸：解释文案长，260 视口（旧卡片 150px 滚动区）
+/// 显示不完整；出结果前把窗口放大到此尺寸，下次打开复位回 [`HUB_WINDOW_SIZE`]。
+pub const HUB_CARD_WINDOW_SIZE: f64 = 420.0;
 
 /// 替换成功后「已替换」提示的停留时长，随后自动收起 hub。
 const DONE_FLASH_MS: u64 = 900;
+
+/// 「未检测到选区」轻提醒停留时长（产品定的 2s 左右），随后自动藏窗。
+const NOTICE_EMPTY_MS: u64 = 2000;
+
+/// 捕获失败 / 选区任务占用类轻提醒停留时长（文案更长，多留半秒）。
+const NOTICE_ERROR_MS: u64 = 2500;
 
 /// 环心默认值 = 窗口正中（窗口无偏移摆位时渲染层的原点约定）。
 const RING_CENTER_DEFAULT: (f64, f64) = (HUB_WINDOW_SIZE / 2.0, HUB_WINDOW_SIZE / 2.0);
@@ -52,6 +68,11 @@ static HUB_OPEN: AtomicBool = AtomicBool::new(false);
 static HUB_SELECTION: Mutex<Option<String>> = Mutex::new(None);
 /// 环心相对 hub 窗口左上角的偏移（webview CSS px），每次 [`open_hub`] 落位后写入。
 static HUB_RING_CENTER: Mutex<(f64, f64)> = Mutex::new(RING_CENTER_DEFAULT);
+/// 最近一次落位的锚点（物理像素）：结果卡片放大窗口时按原锚点重新钳位。
+static HUB_ANCHOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+/// 轻提醒代际：[`start_notice`] 发号，[`open_hub`] 认领会话时加号废掉挂起的
+/// 自动藏窗定时器——提醒期间侧键重开，陈旧定时器绝不把新窗口藏掉。
+static NOTICE_TICK: AtomicU64 = AtomicU64::new(0);
 
 /// hub 锚点类型：决定环心取谁、贴边半环听谁的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +221,9 @@ fn place_hub_window<R: Runtime>(
     *HUB_RING_CENTER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = ring_center;
+    *HUB_ANCHOR
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((cx, cy));
 }
 
 /// 唤出入口（右键胶囊 / 鼠标侧键）：已开则收起（toggle）；未开则定位显示
@@ -228,7 +252,8 @@ pub async fn open_hub<R: Runtime>(
         session.open_gen = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
         session.follow_capsule_dock = anchor == HubAnchor::Capsule;
         // 置位在 show 之前（同 PICKER_OPEN）：建窗 / 捕获期间的点外
-        // 点击也要能走到收起路径。
+        // 点击也要能走到收起路径。加号废掉挂起的轻提醒自动藏窗定时器。
+        NOTICE_TICK.fetch_add(1, Ordering::SeqCst);
         HUB_OPEN.store(true, Ordering::SeqCst);
         session.open_gen
     };
@@ -273,14 +298,20 @@ pub async fn open_hub<R: Runtime>(
         return;
     }
 
-    hub_status(app, "capturing", json!({}));
+    // 捕获阶段只显示轻提醒胶囊（notice → 渲染层不画圆环），文案「正在读取选区…」。
+    hub_status(app, "capturing", json!({ "notice": true }));
 
     // 捕获与翻译快捷键互斥：拿不到锁就明说，不排队插队。
     let Some(_busy) = BusyGuard::acquire() else {
-        hub_status(
+        if current_generation() != gen {
+            return;
+        }
+        rollback_open(gen);
+        start_notice(
             app,
             "error",
             json!({ "message": "有其他选区任务正在进行，请稍后再试。" }),
+            NOTICE_ERROR_MS,
         );
         return;
     };
@@ -301,13 +332,20 @@ pub async fn open_hub<R: Runtime>(
             if !commit_selection_if(gen, Some(text)) {
                 return;
             }
+            // 有选区才展开圆环：收点穿，扇区 / 背景点击回到渲染层。
+            if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
+                let _ = window.set_ignore_cursor_events(false);
+            }
             hub_status(app, "ready", json!({ "preview": preview }));
         }
         Ok(None) => {
-            hub_status(app, "empty", json!({}));
+            // 空选区不弹圆环浮窗：回滚会话（侧键可立即重试），只留 2s 轻提醒。
+            rollback_open(gen);
+            start_notice(app, "empty", json!({}), NOTICE_EMPTY_MS);
         }
         Err(message) => {
-            hub_status(app, "error", json!({ "message": message }));
+            rollback_open(gen);
+            start_notice(app, "error", json!({ "message": message }), NOTICE_ERROR_MS);
         }
     }
 }
@@ -341,11 +379,19 @@ fn open_still_current<R: Runtime>(window: &tauri::WebviewWindow<R>, gen: u64) ->
 }
 
 /// 落位 + 硬化 + show（open 的公共尾段；销毁竞态重试路径复用同一套动作）。
+///
+/// 打开序列一律从圆环尺寸起手（上一轮结果卡片可能把窗口放大到
+/// [`HUB_CARD_WINDOW_SIZE`]），且捕获阶段只有轻提醒胶囊：整窗点穿
+/// （`set_ignore_cursor_events`），不挡用户对下层应用的操作；展开圆环
+/// （ready）/ 结果卡片时再收回来接管点击。`set_size` 只改尺寸不动位置，
+/// 随后的 [`place_hub_window`] 按锚点重摆。
 fn place_show_hub<R: Runtime>(
     app: &AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
     center: Option<(f64, f64)>,
 ) -> tauri::Result<()> {
+    let _ = window.set_size(tauri::LogicalSize::new(HUB_WINDOW_SIZE, HUB_WINDOW_SIZE));
+    let _ = window.set_ignore_cursor_events(true);
     if let Some(anchor) = anchor_center(app, center) {
         place_hub_window(app, window, anchor);
     }
@@ -373,8 +419,61 @@ fn current_generation() -> u64 {
         .open_gen
 }
 
+/// 轻提醒（无选区 / 捕获失败 / 选区任务占用）：只留锚点旁的状态胶囊，**不弹
+/// 圆环**，`dwell_ms` 后自动藏窗。调用方先 [`rollback_open`] 回滚会话，所以
+/// `is_open()` 为 false——期间侧键 / 胶囊右键是重新打开（重试）而不是 toggle
+/// 收起。代际（`NOTICE_TICK`）保证「提醒期间重开」后陈旧定时器绝不把新会话
+/// 的窗口藏掉。
+fn start_notice<R: Runtime>(app: &AppHandle<R>, status: &str, extra: Value, dwell_ms: u64) {
+    let tick = NOTICE_TICK.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut payload = extra;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("notice".into(), json!(true));
+    }
+    hub_status(app, status, payload);
+    let app = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(dwell_ms)).await;
+        // 仍是本条提醒、且没有新 hub 会话占用窗口才收。
+        if NOTICE_TICK.load(Ordering::SeqCst) != tick || is_open() {
+            return;
+        }
+        if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
+            if window.is_visible().unwrap_or(false) {
+                if let Err(e) = window.hide() {
+                    log::warn!("hub: notice hide failed: {e}");
+                }
+            }
+        }
+    });
+}
+
+/// 结果卡片形态切换：放大 / 复位 hub 窗口并按原锚点重新钳位（`set_size` 只改
+/// 尺寸不动位置，不重摆的话卡片会朝右下角长出工作区）。
+fn set_card_mode<R: Runtime>(app: &AppHandle<R>, window: &tauri::WebviewWindow<R>, card: bool) {
+    let size = if card {
+        HUB_CARD_WINDOW_SIZE
+    } else {
+        HUB_WINDOW_SIZE
+    };
+    let _ = window.set_size(tauri::LogicalSize::new(size, size));
+    let anchor = *HUB_ANCHOR
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cx, cy)) = anchor {
+        place_hub_window(app, window, (cx, cy));
+    }
+}
+
 /// 动作点击入口：对已捕获的选区执行动作并输出。
-pub async fn run_hub_action<R: Runtime>(app: &AppHandle<R>, action_raw: &str) {
+///
+/// `target_language`：翻译动作的目标语言（渲染层语言选择器）；`None` 或空串
+/// 回退 `config.translation.target_language`（见 `translate::run_with_text`）。
+pub async fn run_hub_action<R: Runtime>(
+    app: &AppHandle<R>,
+    action_raw: &str,
+    target_language: Option<String>,
+) {
     let gen = current_generation();
     let action = match SelectionAction::parse(action_raw) {
         Ok(action) => action,
@@ -383,6 +482,12 @@ pub async fn run_hub_action<R: Runtime>(app: &AppHandle<R>, action_raw: &str) {
             return;
         }
     };
+
+    // 命令边界不可信：目标语言只透传进 LLM 提示词，剔控制字符 + 夹长度即可。
+    let target_language = target_language
+        .map(|lang| crate::inject::strip_control_chars(lang.trim()))
+        .filter(|lang| !lang.is_empty())
+        .map(|lang| lang.chars().take(40).collect::<String>());
 
     let Some(_busy) = BusyGuard::acquire() else {
         hub_status(
@@ -395,10 +500,17 @@ pub async fn run_hub_action<R: Runtime>(app: &AppHandle<R>, action_raw: &str) {
 
     let original = lock_hub_selection().clone();
     let Some(original) = original else {
-        hub_status(
+        // 选区在动作点击前已漂移 / 消失：与捕获空选区同款处理——不摆着一张
+        // 只读圆环，回滚后只留轻提醒，自动收窗。
+        if current_generation() != gen {
+            return;
+        }
+        rollback_open(gen);
+        start_notice(
             app,
             "empty",
             json!({ "message": "未检测到选区：请先选中文字再试。" }),
+            NOTICE_EMPTY_MS,
         );
         return;
     };
@@ -415,7 +527,14 @@ pub async fn run_hub_action<R: Runtime>(app: &AppHandle<R>, action_raw: &str) {
     hub_status(app, "processing", json!({ "action": action_raw }));
 
     let mut guard = ClipboardGuard::capture();
-    let outcome = translate::run_with_text(app, action, &original, &mut guard).await;
+    let outcome = translate::run_with_text(
+        app,
+        action,
+        &original,
+        &mut guard,
+        target_language.as_deref(),
+    )
+    .await;
 
     // 动作期间可能已被收起或换代（点外收起 → 侧键重开）：迟到结果不下发，
     // 不把陈旧状态盖到新会话头上（代际纪律同捕获尾巴）。
@@ -431,6 +550,10 @@ pub async fn run_hub_action<R: Runtime>(app: &AppHandle<R>, action_raw: &str) {
                 close_hub_later(app, gen, DONE_FLASH_MS);
             } else {
                 log::info!("hub: {action:?} produced explanation");
+                // 解释结果文案长：先放大窗口再下发结果，卡片才有完整视口。
+                if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
+                    set_card_mode(app, &window, true);
+                }
                 hub_status(
                     app,
                     "result",

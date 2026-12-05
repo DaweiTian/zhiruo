@@ -346,7 +346,8 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
     **选区快捷动作 hub 命令**：`open_selection_hub`（右键胶囊 toggle 打开/收起，
     附可见胶囊中心物理像素锚点，invoke 边界校验有限性；侧键唤出走 `mouse.rs`
     直达 `hub::open_hub` 的鼠标锚点路径，不经命令）、`close_selection_hub`、
-    `run_selection_hub_action`（action ∈ translate/polish/explain）、`copy_text`
+    `run_selection_hub_action`（action ∈ translate/polish/explain；translate 可带
+    `targetLanguage` 目标语言，省略回退设置里的目标语言）、`copy_text`
     （结果卡片显式复制，写剪贴板不还原）。
 - `src/stats.rs` - 独立累计统计存储（`voice-key-stats.json`）：识别字符总数 /
   录音总时长 / 按日统计（`sessions` / `characters` / `audioMs`）只增不减，不受
@@ -458,7 +459,9 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
 - `src/translate.rs` - **选区动作编排**（翻译快捷键与选区 hub 共用；历史蓝本为原
   Electron 时代 `translator.ts`，electron/ 已清理）：剪贴板快照 → 模拟 Ctrl+C +
   哨兵写入/超时轮询读取判定选区 → LLM 处理（[`SelectionAction`]：翻译 /
-  润色改写 / 解释说明，见 `llm.rs` 对应调用）→ 输出（改写类粘贴前复查选区未变 →
+  润色改写 / 解释说明，见 `llm.rs` 对应调用；翻译目标语言 = `run_with_text` 的
+  `target_language` 覆盖（hub 语言选择器）→ 否则 `config.translation.target_language`）
+  → 输出（改写类粘贴前复查选区未变 →
   译文入剪贴板 + 模拟粘贴覆盖选区、原文经 `HistoryManager::add_selection_original`
   进历史可回溯；解释类只返回文本不碰原文）。
   `ClipboardGuard` 在 Drop 中处理原剪贴板
@@ -476,16 +479,23 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
 - `src/hub.rs` - 选区快捷动作 hub 编排（右键常驻胶囊 / 侧键落点「快捷 Hub」
   （`picker.x1Action`/`x2Action` 取 `hub`）唤出的圆环动作面板）：
   打开即哨兵捕获选区（`translate::capture_selection_text`，文本暂存供动作点击
-  使用）、`hub-update` 事件状态流（capturing → ready / empty → processing →
-  done / result / error；**每条载荷统一带 `dockEdge` 与 `ringCenter`**，动作中段
-  丢几何会让贴边圆环闪回全环）、动作执行复用 `translate::run_with_text`（与翻译
-  快捷键共用 `BusyGuard` 互斥）。锚点二选一（`HubAnchor`）：胶囊中心跟随吸附边
+  使用）。**空选区 / 捕获失败不弹圆环**：回滚会话后只留约 2s 的轻提醒胶囊
+  （`start_notice`，载荷 `notice: true`，整窗 `set_ignore_cursor_events` 点穿）
+  再自动藏窗，侧键可立即重试（会话已回滚，是打开而非 toggle 收起）；`NOTICE_TICK`
+  代际保证提醒期间重开不被陈旧定时器藏窗。`hub-update` 事件状态流（capturing →
+  ready / empty → processing → done / result / error；**每条载荷统一带 `dockEdge`
+  与 `ringCenter`**，动作中段丢几何会让贴边圆环闪回全环）、动作执行复用
+  `translate::run_with_text`（与翻译快捷键共用 `BusyGuard` 互斥；翻译可带
+  `target_language` 覆盖，来自渲染层语言选择器）。解释类结果文案长：出结果前
+  `set_card_mode` 把窗口放大到 `HUB_CARD_WINDOW_SIZE`（420，下次打开复位 260），
+  结果卡片撑满视口而非旧 150px 截断。锚点二选一（`HubAnchor`）：胶囊中心跟随吸附边
   画半环；鼠标指针（侧键唤出）永远完整圆环、`dockEdge` 恒下发 `null`（贴近屏幕
   边由渲染层 `edgeFromRingCenter` 兜底），悬浮胶囊关掉也不影响。窗口定位 = 锚点
   （物理像素）压 hub 窗口中点后**整窗钳进锚点所在屏幕的工作区**
   （`commands::OverlayFrame`，贴边不再半出屏，状态文字 / 结果卡片始终完整可见）；
   圆环不跟随窗口——环心偏移 `ringCenter`（webview CSS px，set_position 后按实际
-  落位换算）随载荷下发，渲染层偏移圆环 SVG 把圆环钉回锚点。开关时序照
+  落位换算）随载荷下发，渲染层偏移圆环 SVG 把圆环钉回锚点；锚点快照 `HUB_ANCHOR`
+  供结果卡片放大后按原锚点重新钳位。开关时序照
   `picker.rs` 代际纪律：打开序列由 `OPEN_LOCK` 串行（tokio 多线程并行，不串行
   会交错 place/show、环心互相覆盖），每次打开发代际，捕获迟到结果、动作迟到
   结果与「已替换」延迟收起都带代际条件，连按侧键的收起 → 重开不被陈旧收尾误伤；

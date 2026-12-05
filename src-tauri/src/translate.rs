@@ -383,7 +383,7 @@ async fn run<R: Runtime>(app: &AppHandle<R>, action: SelectionAction) -> Result<
         original.chars().count()
     );
 
-    run_with_text(app, action, &original, &mut guard).await
+    run_with_text(app, action, &original, &mut guard, None).await
 }
 
 /// hub 复用的捕获入口：快照剪贴板 → 哨兵捕获选区 → 恢复剪贴板，只返回文本。
@@ -398,11 +398,14 @@ pub(crate) async fn capture_selection_text() -> Result<Option<String>, String> {
 /// LLM 处理 → 改写类粘贴覆盖选区（先复查选区未变、原文进历史）。
 ///
 /// `guard` 由调用方持有：改写类输出要用它写入 / 恢复剪贴板；解释类不动剪贴板。
+/// `target_language`：翻译目标语言覆盖（hub 语言选择器）；`None` 回退
+/// `config.translation.target_language`（翻译快捷键路径）。
 pub(crate) async fn run_with_text<R: Runtime>(
     app: &AppHandle<R>,
     action: SelectionAction,
     original: &str,
     guard: &mut ClipboardGuard,
+    target_language: Option<&str>,
 ) -> Result<String, String> {
     let config = app
         .try_state::<AppState>()
@@ -411,11 +414,16 @@ pub(crate) async fn run_with_text<R: Runtime>(
 
     let processed = match action {
         SelectionAction::Translate => {
-            let target_language = if config.translation.target_language.trim().is_empty() {
-                "English"
-            } else {
-                config.translation.target_language.trim()
-            };
+            let target_language = target_language
+                .map(str::trim)
+                .filter(|lang| !lang.is_empty())
+                .unwrap_or_else(|| {
+                    if config.translation.target_language.trim().is_empty() {
+                        "English"
+                    } else {
+                        config.translation.target_language.trim()
+                    }
+                });
             llm::translate_text(original, target_language, &config.llm_refine)
                 .await
                 .map_err(|e| format!("翻译失败：{e}"))?

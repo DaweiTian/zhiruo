@@ -5,7 +5,7 @@
 
   <h1>芷若 Zhiruo</h1>
 
-  <p><strong>面向 Windows、macOS 和 Linux 的本地优先按键语音输入工具。</strong></p>
+  <p><strong>面向 Windows 的本地优先按键语音输入工具。</strong></p>
 
   <p>
     <em>言若有声，芷若知心。</em>
@@ -27,13 +27,14 @@
     <a href="https://github.com/DaweiTian/zhiruo/actions/workflows/ci.yml"><img src="https://github.com/DaweiTian/zhiruo/actions/workflows/ci.yml/badge.svg" alt="CI 状态"></a>
     <a href="https://github.com/DaweiTian/zhiruo/releases/latest"><img src="https://img.shields.io/github/v/release/DaweiTian/zhiruo" alt="最新版本"></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/DaweiTian/zhiruo" alt="MIT 许可证"></a>
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2f363d" alt="支持平台">
+    <img src="https://img.shields.io/badge/platform-Windows-2f363d" alt="支持平台">
   </p>
 </div>
 
 > [!NOTE]
-> 芷若仍在积极开发中。目前发布的安装包尚未进行商业代码签名，因此安装时可能会看到
-> Windows SmartScreen 或 macOS Gatekeeper 的安全提示。
+> 芷若仍在积极开发中，目前仅提供 Windows 版本；macOS 与 Linux 支持在规划中，就绪后会在
+> 本页同步更新。发布安装包尚未进行商业代码签名，因此安装时可能会看到 Windows SmartScreen
+> 的安全提示。
 
 ## 为什么选择芷若
 
@@ -71,12 +72,11 @@ Tauri Rust 主进程（`src-tauri/`）统一管理录音会话、快捷键、凭
 
 请从 [GitHub Releases](https://github.com/DaweiTian/zhiruo/releases/latest) 下载最新版本。
 
-| 平台                        | 安装包                      | 说明                                       |
-| --------------------------- | --------------------------- | ------------------------------------------ |
-| Windows x64                 | 安装程序（`.exe`）          | 安装包未签名，SmartScreen 可能会显示提示。 |
-| macOS Intel / Apple 芯片    | 磁盘映像（`.dmg`）          | 需要麦克风和辅助功能权限。                 |
-| Linux x86_64                | AppImage                    | 推荐用于常规 Linux X11 发行版。            |
-| Omarchy / Arch Linux x86_64 | pacman 包（`.pkg.tar.zst`） | 提供受管理的 Hyprland 集成流程。           |
+| 平台        | 安装包             | 说明                                       |
+| ----------- | ------------------ | ------------------------------------------ |
+| Windows x64 | 安装程序（`.exe`） | 安装包未签名，SmartScreen 可能会显示提示。 |
+
+macOS 与 Linux 安装包尚未提供，支持在规划中；功能就绪后本页会同步更新。
 
 ### 首次使用
 
@@ -85,60 +85,12 @@ Tauri Rust 主进程（`src-tauri/`）统一管理录音会话、快捷键、凭
 3. 如需文本润色和翻译，配置自己的 LLM 服务。
 4. 把光标放在任意输入框中，按住录音快捷键说话，松开后等待文本写入。
 
-Windows 和 Linux 的默认录音快捷键是 `Control+Shift+Space`；macOS 的默认快捷键是
-`Option`（`Alt`）。所有快捷键都可以在设置中修改。
+默认录音快捷键是 `Control+Shift+Space`。所有快捷键都可以在设置中修改。
 
 ### Windows
 
 如果出现 SmartScreen 提示，请选择**更多信息**，确认安装包来自本仓库的 Releases 页面，
 再选择**仍要运行**。
-
-### macOS
-
-应用需要以下权限：
-
-- **麦克风**：录制需要转写的语音。
-- **辅助功能**：监听录音快捷键，并把文字写入其他应用。
-
-如果 macOS 提示未签名应用“已损坏”，请先把应用移动到 `/Applications`，再运行：
-
-```bash
-xattr -cr "/Applications/芷若.app"
-```
-
-随后前往**系统设置 → 隐私与安全性 → 辅助功能**，为芷若开启权限。
-
-### Linux 与 Omarchy
-
-在常规 x86_64 Linux 发行版中，为下载的 AppImage 添加执行权限后启动：
-
-```bash
-chmod +x /path/to/芷若*.AppImage
-/path/to/芷若*.AppImage
-```
-
-部分新版发行版默认不包含 FUSE 2。如果 AppImage 提示缺少 `libfuse.so.2`，请安装系统的
-`fuse2` 或 `libfuse2` 包，也可以使用 AppImage 的提取运行模式：
-
-```bash
-APPIMAGE_EXTRACT_AND_RUN=1 /path/to/芷若*.AppImage
-```
-
-Omarchy 或 Arch Linux 用户可以安装下载的 pacman 包：
-
-```bash
-sudo pacman -U "/path/to/voice-key-package.pkg.tar.zst"
-```
-
-在 Omarchy/Hyprland 中，请打开**设置 → Linux 与 Omarchy 集成**并点击**安装集成**。
-芷若只会管理 `~/.config/hypr/bindings.lua` 中带明确标记的配置块；安装时会检查
-快捷键冲突、保留备份、重载 Hyprland，并在校验失败时自动回滚。
-
-执行文本注入时，集成会通过 `wl-copy --sensitive` 临时提供剪贴板文本，并使用 `wtype`
-Wayland 虚拟键盘发送粘贴快捷键；pacman 安装包已经声明这两个工具为依赖。
-
-Linux X11 继续使用标准的全局键盘监听与文本注入后端。其他 Wayland 合成器尚未提供完整的
-PTT 按下/释放支持；如果没有使用已适配的 Hyprland 集成，请切换到 X11 会话。
 
 ## 隐私与数据流
 
@@ -158,7 +110,7 @@ PTT 按下/释放支持；如果没有使用已适配的 Hyprland 集成，请�
 - [Node.js 20](https://nodejs.org/) 与 npm
 - [Rust](https://www.rust-lang.org/tools/install)（`src-tauri/` 的 Tauri 主进程用 Cargo 构建）
 - [Tauri v2 平台前置依赖](https://v2.tauri.app/start/prerequisites/)：Windows 需 WebView2
-  运行时（Windows 11 自带），Linux 需 WebKitGTK 与构建工具，macOS 需 Xcode 命令行工具
+  运行时（Windows 11 自带）
 
 ### 开发环境
 

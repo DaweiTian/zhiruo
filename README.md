@@ -5,7 +5,7 @@
 
   <h1>Zhiruo 芷若</h1>
 
-  <p><strong>Privacy-first push-to-talk voice input for Windows, macOS, and Linux.</strong></p>
+  <p><strong>Privacy-first push-to-talk voice input for Windows.</strong></p>
 
   <p>
     <em>Where voice finds words, and Zhiruo finds heart.</em>
@@ -27,13 +27,14 @@
     <a href="https://github.com/DaweiTian/zhiruo/actions/workflows/ci.yml"><img src="https://github.com/DaweiTian/zhiruo/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
     <a href="https://github.com/DaweiTian/zhiruo/releases/latest"><img src="https://img.shields.io/github/v/release/DaweiTian/zhiruo" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/DaweiTian/zhiruo" alt="MIT license"></a>
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2f363d" alt="Supported platforms">
+    <img src="https://img.shields.io/badge/platform-Windows-2f363d" alt="Supported platforms">
   </p>
 </div>
 
 > [!NOTE]
-> Zhiruo is under active development. Current release builds are not code-signed, so Windows
-> SmartScreen or macOS Gatekeeper may show a warning during installation.
+> Zhiruo is under active development and currently ships Windows builds only; macOS and Linux
+> support is planned and will be documented here once it ships. Release builds are not code-signed,
+> so Windows SmartScreen may show a warning during installation.
 
 ## Why Zhiruo
 
@@ -106,12 +107,12 @@ yet.
 Download the latest build from
 [GitHub Releases](https://github.com/DaweiTian/zhiruo/releases/latest).
 
-| Platform                    | Package                         | Notes                                                  |
-| --------------------------- | ------------------------------- | ------------------------------------------------------ |
-| Windows x64                 | Installer (`.exe`)              | SmartScreen may warn because the package is unsigned.  |
-| macOS Intel / Apple silicon | Disk image (`.dmg`)             | Microphone and Accessibility permissions are required. |
-| Linux x86_64                | AppImage                        | Recommended for general Linux X11 distributions.       |
-| Omarchy / Arch Linux x86_64 | pacman package (`.pkg.tar.zst`) | Includes a managed Hyprland integration workflow.      |
+| Platform    | Package            | Notes                                                 |
+| ----------- | ------------------ | ----------------------------------------------------- |
+| Windows x64 | Installer (`.exe`) | SmartScreen may warn because the package is unsigned. |
+
+macOS and Linux packages are not available yet; support for those platforms is planned, and this
+section will be updated when they ship.
 
 ### First run
 
@@ -121,64 +122,13 @@ Download the latest build from
 3. Optionally configure an LLM provider for transcript cleanup and translation.
 4. Focus any text field, hold the push-to-talk hotkey, speak, and release to insert the result.
 
-The default push-to-talk shortcut is `Control+Shift+Space` on Windows and Linux, and `Option`
-(`Alt`) on macOS. All shortcuts can be changed in Settings.
+The default push-to-talk shortcut is `Control+Shift+Space`. All shortcuts can be changed in
+Settings.
 
 ### Windows
 
 If SmartScreen appears, select **More info**, verify that the package came from this repository's
 Releases page, and then select **Run anyway**.
-
-### macOS
-
-The application needs:
-
-- **Microphone** access to record speech.
-- **Accessibility** access to monitor the push-to-talk shortcut and insert text into other apps.
-
-If macOS reports that the unsigned application is damaged, move it to `/Applications` and run:
-
-```bash
-xattr -cr "/Applications/芷若.app"
-```
-
-Then enable Zhiruo under **System Settings → Privacy & Security → Accessibility**.
-
-### Linux and Omarchy
-
-For a general x86_64 Linux distribution, make the downloaded AppImage executable and launch it:
-
-```bash
-chmod +x /path/to/芷若*.AppImage
-/path/to/芷若*.AppImage
-```
-
-Some recent distributions do not include FUSE 2 by default. If the AppImage reports a missing
-`libfuse.so.2`, install your distribution's `fuse2` or `libfuse2` package, or use AppImage's
-extract-and-run mode:
-
-```bash
-APPIMAGE_EXTRACT_AND_RUN=1 /path/to/芷若*.AppImage
-```
-
-For Omarchy or Arch Linux, install the downloaded package:
-
-```bash
-sudo pacman -U "/path/to/voice-key-package.pkg.tar.zst"
-```
-
-On Omarchy/Hyprland, open **Settings → Linux & Omarchy Integration** and select
-**Install integration**. Zhiruo manages only a marked block in
-`~/.config/hypr/bindings.lua`, checks for shortcut conflicts, keeps a backup, reloads Hyprland,
-and rolls back the change if validation fails.
-
-During text injection, the integration exposes temporary clipboard text through
-`wl-copy --sensitive` and sends the paste shortcut with the `wtype` Wayland virtual keyboard. The
-pacman package declares both tools as dependencies.
-
-Linux X11 uses the standard global-keyboard and text-injection backend. Other Wayland compositors
-do not yet provide complete push-to-talk press/release support; use an X11 session if you are not
-running the supported Hyprland integration path.
 
 ## Privacy and data flow
 
@@ -203,8 +153,7 @@ Leave transcript cleanup and translation disabled to keep only speech recognitio
 - [Node.js 20](https://nodejs.org/) and npm
 - [Rust](https://www.rust-lang.org/tools/install) (the Tauri main process in `src-tauri/` is built with Cargo)
 - Platform prerequisites for [Tauri v2](https://v2.tauri.app/start/prerequisites/): WebView2
-  runtime on Windows (preinstalled on Windows 11), WebKitGTK + build essentials on Linux, Xcode
-  Command Line Tools on macOS
+  runtime on Windows (preinstalled on Windows 11)
 
 ### Development
 

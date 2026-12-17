@@ -253,8 +253,40 @@ export function normalizeInjectConfig(raw?: Partial<InjectConfig>): InjectConfig
   }
 }
 
+export const MAX_CLIPBOARD_KEYWORD_LENGTH = 64
+
+export function normalizeClipboardClearSystemSeconds(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return 30
+  }
+  const rounded = Math.round(raw)
+  if (rounded === 0) {
+    return 0
+  }
+  if (rounded >= 5 && rounded <= 300) {
+    return rounded
+  }
+  return 30
+}
+
+export function normalizeClipboardTtlMinutes(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return 0
+  }
+  const rounded = Math.round(raw)
+  if (rounded === 0) {
+    return 0
+  }
+  if (rounded >= 1 && rounded <= 10080) {
+    return rounded
+  }
+  return 0
+}
+
 /**
  * 快速插入面板配置归一：非法落点退回默认，条数上限夹取 5–100，
+ * 敏感词清洗与 `llmRefine.userGlossary` 同一纪律（trim / 去重 / 100 条 × 64 字符），
+ * 系统剪贴板清空秒数与历史过期分钟数按 Rust 同口径校验，
  * 面板宽度夹取 240–720（默认 320，与 Rust `clamp_panel_width` 同口径），
  * 常用词清洗与 `llmRefine.userGlossary` 同一纪律（trim / 去重 / 100 条），
  * 单条上限 256（`MAX_SNIPPET_LENGTH`）。0.10.x 的 `hubButton` 由 Rust 侧
@@ -277,6 +309,15 @@ export function normalizePickerConfig(raw?: Partial<PickerConfig>): PickerConfig
     x2Action: pickAction(raw?.x2Action, 'clipboard'),
     clipboardEnabled: raw?.clipboardEnabled ?? true,
     clipboardLimit: limit,
+    clipboardFilterSensitive: raw?.clipboardFilterSensitive ?? true,
+    clipboardCustomKeywords: normalizeUserGlossary(
+      raw?.clipboardCustomKeywords,
+      MAX_CLIPBOARD_KEYWORD_LENGTH,
+    ),
+    clipboardClearSystemSeconds: normalizeClipboardClearSystemSeconds(
+      raw?.clipboardClearSystemSeconds,
+    ),
+    clipboardTtlMinutes: normalizeClipboardTtlMinutes(raw?.clipboardTtlMinutes),
     learnSnippets: raw?.learnSnippets ?? true,
     userSnippets: normalizeUserGlossary(raw?.userSnippets, MAX_SNIPPET_LENGTH),
     panelWidth,

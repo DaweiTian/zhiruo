@@ -524,6 +524,13 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   历史（自产自销）。隐私：「启用剪贴板采集」总开关 + 设置页一键清空（连图片
   文件一起清）、面板单条删除（`remove_entry` 按条目键寻址：文本 = 正文、
   图片 / 双载荷 = 文件名——双载荷按正文寻址会与同正文文本条目撞键）；
+  另有三层敏感防护（[`apply_privacy_policy`]）：敏感内容入口过滤（默认开，
+  Windows 检查 `ExcludeClipboardContentFromMonitorProcessing` /
+  `Clipboard Viewer Ignore` / `CanIncludeInClipboardHistory == 0`，叠加内置
+  私钥 / API Key / 敏感键值规则与用户自定义词，命中不入库）、敏感内容延时
+  自动清空系统剪贴板（`0` 关闭或 `5..=300` 秒，默认 30 秒，到期比对敏感标志
+  或文本指纹未被覆盖才清空）、普通历史自动过期 TTL（`0` 永不过期或
+  `1..=10080` 分钟，自动删条目及对应图片/缩略图并经 `picker-update` 刷新）；
   不进日志、不上传。save 后清孤儿图片文件。
 - `src/picker.rs` - 快速插入面板编排（鼠标侧键 X1/X2 唤出，label `picker`）：
   开关语义 toggle、贴指针弹出（`OverlayFrame` 工作区夹取，约 320×380）、`picker-update`
@@ -558,8 +565,9 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   `llmRefine` 段含 `refineStyle` / `refineStyleCustom` 风格预设（设计 3.1，
   `default|email|xiaohongshu|weekly|brief|english-business|custom`，自定义描述
   500 字；作用于整理工与选区润色改写）；`picker` 段含快速插入面板
-  （侧键 X1/X2 落点 `snippets | clipboard | both | hub`、剪贴板采集、
-  常用词 `userSnippets`，normalizer 与 userGlossary
+  （侧键 X1/X2 落点 `snippets | clipboard | both | hub`、剪贴板采集与条数/隐私
+  配置 `clipboardFilterSensitive` / `clipboardCustomKeywords` /
+  `clipboardClearSystemSeconds` / `clipboardTtlMinutes`、常用词 `userSnippets`，normalizer 与 userGlossary
   同一纪律、单条 256 字符、面板宽度 `panelWidth`（240–720 夹取，拖右缘把手
   落盘）；0.10.x 的 `hubButton` 遗留键加载时迁移成落点 `hub`，
   旧语义 hub 压过落点故行为等价）；`inject` 段含文本注入模式

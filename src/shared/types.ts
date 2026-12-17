@@ -205,10 +205,18 @@ export interface PickerConfig {
   x1Action: PickerFocusAction
   /** X2 单击落点。 */
   x2Action: PickerFocusAction
-  /** 启用剪贴板采集（本地环形缓冲，只存文本）。 */
+  /** 启用剪贴板采集（本地环形缓冲，只存文本与图片）。 */
   clipboardEnabled: boolean
   /** 剪贴板条数上限（5–100）。 */
   clipboardLimit: number
+  /** 自动忽略敏感内容（系统标志 + 内置规则 + 自定义词），不写入本地历史。 */
+  clipboardFilterSensitive: boolean
+  /** 自定义敏感关键词（不区分大小写子串匹配，上限 100 条 × 64 字符）。 */
+  clipboardCustomKeywords: string[]
+  /** 命中敏感内容后多少秒自动清空系统剪贴板（0 = 不清空，5–300 秒）。 */
+  clipboardClearSystemSeconds: number
+  /** 普通剪贴板历史自动过期分钟数（0 = 永不过期，1–10080 分钟）。 */
+  clipboardTtlMinutes: number
   /** 从历史转写中学习常用词候选（人工确认才入库）。 */
   learnSnippets: boolean
   /** 手动管理的常用词。 */

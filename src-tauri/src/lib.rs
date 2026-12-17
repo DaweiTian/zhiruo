@@ -211,13 +211,25 @@ pub fn run() {
             mouse::init(app.handle());
             let config = app.state::<AppState>().config.load();
             mouse::set_middle_click_ptt(config.mouse.middle_click_ptt);
-            // 快速插入面板：侧键 X1/X2 接管 + 最近剪贴板采集（Windows 钩子 /
-            // 跨平台轮询）。
+            // 快速插入面板：侧键 X1/X2 接管 + 最近剪贴板采集与隐私清理（Windows
+            // 钩子 / 跨平台轮询 / 敏感过滤 / 延时清空 / TTL）。
             mouse::set_picker_side_buttons(config.picker.enabled);
             mouse::set_hub_side_buttons(config.picker.hub_button_mask());
+            {
+                let handle = app.handle().clone();
+                clipboard::set_on_expired_callback(Box::new(move || {
+                    if picker::is_open() {
+                        events::picker_update(&handle, &picker::current_payload(None));
+                    }
+                }));
+            }
             clipboard::init(
                 config.picker.clipboard_enabled,
                 config.picker.clipboard_limit,
+                config.picker.clipboard_filter_sensitive,
+                &config.picker.clipboard_custom_keywords,
+                config.picker.clipboard_clear_system_seconds,
+                config.picker.clipboard_ttl_minutes,
             );
             // 预创建面板窗口（隐藏）：首次侧键按下时串行 mouse worker 只剩
             // 定位 / show 的轻活，不会被 WebView 创建堵住——worker 一旦阻塞，

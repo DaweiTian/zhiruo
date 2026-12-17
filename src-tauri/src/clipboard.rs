@@ -17,6 +17,17 @@
 //!   （`WM_CLIPBOARDUPDATE` 异步到达，写入期间加锁拦不住迟到通知）。
 //! * **隐私**：只落本地配置目录，不进日志、不上传；「启用剪贴板采集」总开关
 //!   （[`set_enabled`]）+ 设置页「一键清空」（[`clear`]，连图片文件一起清）。
+//!   另含三层敏感信息防护（[`apply_privacy_policy`]）：
+//!   1. **入口敏感过滤**（`clipboardFilterSensitive`，默认开）：Windows 读格式
+//!      标志（`ExcludeClipboardContentFromMonitorProcessing` /
+//!      `Clipboard Viewer Ignore` / `CanIncludeInClipboardHistory == 0`）与文本
+//!      启发式规则（私钥头、常见 API Key / Token、显式敏感键值 + 用户自定义词）
+//!      命中即不入库，既不落 JSON 也不存图片；
+//!   2. **敏感项限时清空系统剪贴板**（`clipboardClearSystemSeconds`，默认 30s，
+//!      0 关闭）：命中敏感后延时清空系统剪贴板，到期前比对敏感标志或文本指纹
+//!      未被新内容覆盖才清空，绝不误清用户随后复制的普通内容；
+//!   3. **普通历史自动过期**（`clipboardTtlMinutes`，默认 0 永不过期）：超过 TTL
+//!      的普通条目及对应图片 / 缩略图自动清理并通知面板刷新。
 //! * **采集**：Windows 走 `AddClipboardFormatListener`（`WM_CLIPBOARDUPDATE`）
 //!   事件驱动（专用线程 + message-only 窗口）；非 Windows 降级为定时读 +
 //!   内容比对（[`POLL_INTERVAL`]）。两条采集路径最终都汇入 [`observe_text`] /
@@ -32,7 +43,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 文本单条上限 10 KB（UTF-8 字节）：超限条目直接丢弃（通常是误复制的大段内容）。
@@ -72,6 +83,73 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 
 /// 条数上限（镜像 `picker.clipboardLimit`）。
 static LIMIT: AtomicU32 = AtomicU32::new(DEFAULT_LIMIT);
+
+/// 敏感内容过滤开关（镜像 `picker.clipboardFilterSensitive`，默认开启）。
+static FILTER_SENSITIVE: AtomicBool = AtomicBool::new(true);
+
+/// 敏感内容自定义关键词（已转小写，镜像 `picker.clipboardCustomKeywords`）。
+static CUSTOM_KEYWORDS_LOWER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// 敏感内容自动清空系统剪贴板秒数（镜像 `picker.clipboardClearSystemSeconds`，
+/// `0` = 关闭，默认 30 秒）。
+static CLEAR_SYSTEM_SECONDS: AtomicU32 = AtomicU32::new(DEFAULT_CLEAR_SYSTEM_SECONDS);
+
+/// 普通历史自动过期分钟数（镜像 `picker.clipboardTtlMinutes`，`0` = 永不过期）。
+static TTL_MINUTES: AtomicU32 = AtomicU32::new(0);
+
+/// 默认敏感内容系统剪贴板清空延迟（秒）。
+const DEFAULT_CLEAR_SYSTEM_SECONDS: u32 = 30;
+
+/// 后台隐私定时线程的兜底巡检间隔（毫秒）：即使未配置 TTL 或更早的到期事件，
+/// 也至少每 30 秒核对一次系统时钟跳变与配置变更。
+const PRIVACY_TICK_MAX: Duration = Duration::from_secs(30);
+
+/// 系统剪贴板到期清空前的核验条件（防止把用户后来复制的普通内容误清）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ClearVerify {
+    /// 系统格式标志命中（密码管理器等）：到期时剪贴板仍带敏感标志才清空。
+    SystemFlag,
+    /// 文本规则命中：到期时剪贴板文本指纹仍等于触发时指纹才清空。
+    TextFingerprint(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingSystemClear {
+    gen: u64,
+    due: Instant,
+    verify: ClearVerify,
+}
+
+struct PrivacyTimerState {
+    clear_gen: u64,
+    pending_clear: Option<PendingSystemClear>,
+    stopped: bool,
+}
+
+static PRIVACY_TIMER: Mutex<PrivacyTimerState> = Mutex::new(PrivacyTimerState {
+    clear_gen: 0,
+    pending_clear: None,
+    stopped: false,
+});
+static PRIVACY_TIMER_CV: Condvar = Condvar::new();
+
+/// 普通历史条目被 TTL 自动清理后的通知回调（由 `lib.rs` 注册，面板开着时
+/// 推送最新 `picker-update`）。
+type ExpiredCallback = Box<dyn Fn() + Send + Sync>;
+static ON_EXPIRED_CALLBACK: OnceLock<ExpiredCallback> = OnceLock::new();
+
+/// 注册普通历史自动过期时的通知回调（进程一次）。
+pub fn set_on_expired_callback(cb: ExpiredCallback) {
+    let _ = ON_EXPIRED_CALLBACK.set(cb);
+}
+
+/// 敏感文本判定原因（单测可直接断言）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SensitiveReason {
+    None,
+    BuiltinRule,
+    CustomKeyword,
+}
 
 /// 读-改-写文件与观察的去重决策共用一把锁（同 stats.rs::STATS_LOCK 模式）。
 /// A poisoned mutex is recovered: authoritative data is on disk.
@@ -332,14 +410,28 @@ pub(crate) fn image_thumb_data_url(image_name: &str) -> Option<String> {
     ))
 }
 
-/// 启动采集（进程一次）。`enabled` / `limit` 来自当前配置，之后由
-/// [`set_enabled`] / [`set_limit`] 跟随 `set_config` 热更新。
-pub fn init(enabled: bool, limit: u32) {
+/// 启动采集与隐私清理（进程一次）。参数来自当前配置，之后由 [`set_enabled`] /
+/// [`set_limit`] / [`apply_privacy_policy`] 跟随 `set_config` 热更新。
+pub fn init(
+    enabled: bool,
+    limit: u32,
+    filter_sensitive: bool,
+    custom_keywords: &[String],
+    clear_system_seconds: u32,
+    ttl_minutes: u32,
+) {
     ENABLED.store(enabled, Ordering::SeqCst);
     LIMIT.store(limit.clamp(5, 100), Ordering::SeqCst);
+    apply_privacy_policy(
+        filter_sensitive,
+        custom_keywords,
+        clear_system_seconds,
+        ttl_minutes,
+    );
     if COLLECTOR_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
+    spawn_privacy_timer_thread();
     #[cfg(windows)]
     if spawn_listener_thread().is_ok() {
         return;
@@ -354,6 +446,398 @@ pub fn set_enabled(enabled: bool) {
 
 pub fn set_limit(limit: u32) {
     LIMIT.store(limit.clamp(5, 100), Ordering::SeqCst);
+}
+
+/// 热更新剪贴板隐私策略（敏感过滤、自定义敏感词、系统剪贴板延时清空、普通历史 TTL）。
+/// 配置变更后若缩短了 TTL 或关闭了延时清空，立即让后台定时线程重新核对。
+pub fn apply_privacy_policy(
+    filter_sensitive: bool,
+    custom_keywords: &[String],
+    clear_system_seconds: u32,
+    ttl_minutes: u32,
+) {
+    let seconds = if clear_system_seconds == 0 {
+        0
+    } else {
+        clear_system_seconds.clamp(5, 300)
+    };
+    let minutes = ttl_minutes.min(10080);
+    FILTER_SENSITIVE.store(filter_sensitive, Ordering::SeqCst);
+    CLEAR_SYSTEM_SECONDS.store(seconds, Ordering::SeqCst);
+    TTL_MINUTES.store(minutes, Ordering::SeqCst);
+    {
+        let mut kws = CUSTOM_KEYWORDS_LOWER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *kws = custom_keywords
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_lowercase())
+            .collect();
+    }
+    if seconds == 0 || !filter_sensitive {
+        let mut timer = PRIVACY_TIMER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        timer.clear_gen = timer.clear_gen.wrapping_add(1);
+        timer.pending_clear = None;
+        PRIVACY_TIMER_CV.notify_one();
+    } else {
+        PRIVACY_TIMER_CV.notify_one();
+    }
+    if minutes > 0 && prune_expired_entries() {
+        notify_expired_callback();
+    }
+}
+
+/// 判定当前文本是否命中敏感过滤规则（仅在 [`FILTER_SENSITIVE`] 开启时生效）。
+fn sensitive_reason_for_text(text: &str) -> SensitiveReason {
+    if !FILTER_SENSITIVE.load(Ordering::SeqCst) {
+        return SensitiveReason::None;
+    }
+    let kws = CUSTOM_KEYWORDS_LOWER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    classify_sensitive_text(text, &kws)
+}
+
+/// 命中敏感内容后，按配置调度系统剪贴板延时自动清空（`clear_system_seconds == 0`
+/// 或关闭敏感过滤时为空操作）。
+fn schedule_system_clear(verify: ClearVerify) {
+    if !FILTER_SENSITIVE.load(Ordering::SeqCst) {
+        return;
+    }
+    let seconds = CLEAR_SYSTEM_SECONDS.load(Ordering::SeqCst);
+    if seconds == 0 {
+        return;
+    }
+    let mut timer = PRIVACY_TIMER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    timer.clear_gen = timer.clear_gen.wrapping_add(1);
+    timer.pending_clear = Some(PendingSystemClear {
+        gen: timer.clear_gen,
+        due: Instant::now() + Duration::from_secs(u64::from(seconds)),
+        verify,
+    });
+    PRIVACY_TIMER_CV.notify_one();
+}
+
+fn notify_expired_callback() {
+    if let Some(cb) = ON_EXPIRED_CALLBACK.get() {
+        cb();
+    }
+}
+
+/// 若开启了普通历史 TTL，在持锁状态下剔除已过期条目；返回是否有条目被移除。
+fn prune_expired_unlocked(store: &mut ClipboardStore, now: u64) -> bool {
+    let ttl_minutes = TTL_MINUTES.load(Ordering::SeqCst);
+    if ttl_minutes == 0 {
+        return false;
+    }
+    let ttl_ms = u64::from(ttl_minutes).saturating_mul(60_000);
+    partition_expired_entries(store, now, ttl_ms)
+}
+
+/// 纯函数段：移除 `timestamp` 早于 `now - ttl_ms` 的条目，返回是否发生删减。
+fn partition_expired_entries(store: &mut ClipboardStore, now: u64, ttl_ms: u64) -> bool {
+    let cutoff = now.saturating_sub(ttl_ms);
+    let before = store.items.len();
+    store.items.retain(|item| item.timestamp > cutoff);
+    store.items.len() < before
+}
+
+/// 独立持锁执行一次过期清理（供后台线程与配置热更新调用）；有删减时落盘
+/// 并连带清理孤儿图片与缩略图。
+fn prune_expired_entries() -> bool {
+    if TTL_MINUTES.load(Ordering::SeqCst) == 0 {
+        return false;
+    }
+    let _guard = CLIPBOARD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut store = load_unlocked();
+    if !prune_expired_unlocked(&mut store, now_ms()) {
+        return false;
+    }
+    if let Err(e) = save_unlocked(&store) {
+        log::warn!("clipboard: save after ttl prune failed: {e}");
+    }
+    true
+}
+
+/// 敏感文本识别纯函数：先查用户自定义关键词（传入已小写），再查内置高置信度
+/// 模式（PEM 私钥、常见 API Key / Token、单行显式敏感键值）。
+fn classify_sensitive_text(text: &str, custom_keywords_lower: &[String]) -> SensitiveReason {
+    if !custom_keywords_lower.is_empty() {
+        let lower = text.to_lowercase();
+        if custom_keywords_lower.iter().any(|kw| lower.contains(kw)) {
+            return SensitiveReason::CustomKeyword;
+        }
+    }
+    if matches_builtin_sensitive_pattern(text) {
+        return SensitiveReason::BuiltinRule;
+    }
+    SensitiveReason::None
+}
+
+fn matches_builtin_sensitive_pattern(text: &str) -> bool {
+    // 1. PEM 私钥头（RSA / EC / OPENSSH / DSA / ENCRYPTED 等）。
+    if text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----") {
+        return true;
+    }
+
+    // 2. 常见 API Key / Token / JWT（按词边界扫描，不误伤普通英文词内部）。
+    if contains_known_secret_token(text) {
+        return true;
+    }
+
+    // 3. 显式敏感键值短串（单行且短，避免误拦正文里讨论密码用法的句子）。
+    let trimmed = text.trim();
+    if !trimmed.is_empty() && trimmed.len() <= 256 && !trimmed.contains('\n') && !trimmed.contains('\r')
+    {
+        if matches_explicit_sensitive_assignment(trimmed) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// 显式敏感键名前缀（忽略大小写，位于单行短串开头）。
+const EXPLICIT_SENSITIVE_KEYS: &[&str] = &[
+    "password",
+    "passwd",
+    "pwd",
+    "passphrase",
+    "secret",
+    "secret_key",
+    "api_key",
+    "apikey",
+    "access_token",
+    "auth_token",
+    "private_key",
+    "密码",
+    "口令",
+    "密钥",
+    "秘钥",
+];
+
+/// 常见非敏感示例占位值（避免把文档示例/掩码误判为真实密码）。
+const PLACEHOLDER_SECRET_VALUES: &[&str] = &[
+    "******",
+    "********",
+    "••••••",
+    "<password>",
+    "<your_password>",
+    "your_password",
+    "your-password",
+    "your_api_key",
+    "your-api-key",
+    "example",
+    "changeme",
+    "xxx",
+    "xxxx",
+    "redacted",
+];
+
+fn matches_explicit_sensitive_assignment(trimmed: &str) -> bool {
+    let lower = trimmed.to_lowercase();
+    for key in EXPLICIT_SENSITIVE_KEYS {
+        let Some(rest) = lower.strip_prefix(key) else {
+            continue;
+        };
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let Some(value) = rest
+            .strip_prefix('=')
+            .or_else(|| rest.strip_prefix(':'))
+            .or_else(|| rest.strip_prefix('：'))
+        else {
+            continue;
+        };
+        let val = value.trim().trim_matches(['"', '\'']);
+        if val.len() < 4 {
+            continue;
+        }
+        if PLACEHOLDER_SECRET_VALUES.contains(&val) {
+            continue;
+        }
+        // 包含空白或中文句号/逗号等中文说明标点的多半是句子而非密码；
+        // 中文键名（如「密码：」）后若接中文汉字也多为说明句（如「密码：请至少8位」）。
+        if val.chars().any(char::is_whitespace) {
+            continue;
+        }
+        if val
+            .chars()
+            .any(|c| matches!(c, '。' | '，' | '！' | '？' | '；' | '、'))
+        {
+            continue;
+        }
+        let is_cjk_key = key.chars().any(|c| !c.is_ascii());
+        if is_cjk_key
+            && val.chars().any(|c| {
+                matches!(
+                    c,
+                    '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}'
+                )
+            })
+        {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+fn is_secret_token_boundary(prev: Option<char>) -> bool {
+    match prev {
+        None => true,
+        Some(c) => {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '=' | ':'
+                        | '/'
+                        | '\\'
+                        | '"'
+                        | '\''
+                        | '('
+                        | '['
+                        | '{'
+                        | ','
+                        | ';'
+                        | '<'
+                        | '>'
+                )
+        }
+    }
+}
+
+fn is_token_body_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn scan_token_body(s: &str, min_len: usize) -> bool {
+    let mut count = 0usize;
+    for c in s.chars() {
+        if is_token_body_char(c) {
+            count += 1;
+        } else {
+            break;
+        }
+    }
+    count >= min_len
+}
+
+fn scan_aws_key(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 16
+        && bytes[..16]
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && bytes
+            .get(16)
+            .map_or(true, |b| !b.is_ascii_alphanumeric())
+}
+
+fn scan_jwt(after_eyj: &str) -> bool {
+    let mut segments = after_eyj.split('.');
+    let Some(first) = segments.next() else {
+        return false;
+    };
+    let Some(second) = segments.next() else {
+        return false;
+    };
+    let Some(third) = segments.next() else {
+        return false;
+    };
+    // `after_eyj` 已剥掉前 3 字节 `eyJ`；头段剩余 ≥ 7（总长 ≥ 10），载荷 ≥ 10，签名 ≥ 10。
+    if first.len() < 7 || second.len() < 10 || third.len() < 10 {
+        return false;
+    }
+    let valid_seg = |seg: &str| {
+        !seg.is_empty()
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let third_clean: String = third
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    valid_seg(first) && valid_seg(second) && valid_seg(&third_clean)
+}
+
+fn contains_known_secret_token(text: &str) -> bool {
+    for (idx, _) in text.char_indices() {
+        if idx > 0 {
+            let prev = text[..idx].chars().next_back();
+            if !is_secret_token_boundary(prev) {
+                continue;
+            }
+        }
+        let rest = &text[idx..];
+        // JWT: eyJ<header>.<payload>.<signature>
+        if let Some(after_eyj) = rest.strip_prefix("eyJ") {
+            if scan_jwt(after_eyj) {
+                return true;
+            }
+        }
+        // AWS Access Key / STS Temporary Key
+        if let Some(after) = rest.strip_prefix("AKIA").or_else(|| rest.strip_prefix("ASIA")) {
+            if scan_aws_key(after) {
+                return true;
+            }
+        }
+        // Google API Key
+        if let Some(after) = rest.strip_prefix("AIza") {
+            if scan_token_body(after, 30) {
+                return true;
+            }
+        }
+        // GitHub PAT / OAuth tokens
+        if let Some(after) = rest.strip_prefix("github_pat_") {
+            if scan_token_body(after, 20) {
+                return true;
+            }
+        }
+        if let Some(after) = rest
+            .strip_prefix("ghp_")
+            .or_else(|| rest.strip_prefix("gho_"))
+            .or_else(|| rest.strip_prefix("ghu_"))
+            .or_else(|| rest.strip_prefix("ghs_"))
+            .or_else(|| rest.strip_prefix("ghr_"))
+        {
+            if scan_token_body(after, 20) {
+                return true;
+            }
+        }
+        // Slack tokens
+        if let Some(after) = rest
+            .strip_prefix("xoxb-")
+            .or_else(|| rest.strip_prefix("xoxp-"))
+            .or_else(|| rest.strip_prefix("xoxa-"))
+            .or_else(|| rest.strip_prefix("xoxs-"))
+        {
+            if scan_token_body(after, 16) {
+                return true;
+            }
+        }
+        // OpenAI / Anthropic / Stripe 等 `sk-` / `sk_live_` / `sk_test_` 密钥
+        if let Some(after) = rest
+            .strip_prefix("sk_live_")
+            .or_else(|| rest.strip_prefix("sk_test_"))
+        {
+            if scan_token_body(after, 16) {
+                return true;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("sk-") {
+            if scan_token_body(after, 16) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// 自写抑制（文本）：把「我们刚写进剪贴板的内容」记为已观察，随后到达的
@@ -392,12 +876,18 @@ fn suppress_as_seen(fingerprint: String, image_echo: bool) -> bool {
     !ENABLED.load(Ordering::SeqCst)
 }
 
-/// 文本采集的唯一入口：内容与基线一致（或空 / 超限）即忽略，否则去重置顶入库。
+/// 文本采集的唯一入口：内容与基线一致（或空 / 超限）即忽略，否则先过敏感过滤，
+/// 未命中则去重置顶入库。
 pub(crate) fn observe_text(text: &str) {
     if text.trim().is_empty() || text.len() > MAX_ENTRY_BYTES {
         return;
     }
-    if suppress_as_seen(text_fingerprint(text), false) {
+    let fp = text_fingerprint(text);
+    if suppress_as_seen(fp.clone(), false) {
+        return;
+    }
+    if sensitive_reason_for_text(text) != SensitiveReason::None {
+        schedule_system_clear(ClearVerify::TextFingerprint(fp));
         return;
     }
     insert_text_entry(text);
@@ -410,6 +900,7 @@ fn insert_text_entry(text: &str) {
     let limit = LIMIT.load(Ordering::SeqCst).clamp(5, 100) as usize;
     let _guard = CLIPBOARD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let mut store = load_unlocked();
+    prune_expired_unlocked(&mut store, now_ms());
     // 只跟无图条目去重（带图条目另有图片载荷，同正文不算同内容）。
     store.items.retain(|item| item.has_image() || item.text != text);
     store.items.insert(
@@ -432,7 +923,8 @@ fn insert_text_entry(text: &str) {
 /// 图文双载荷采集（Excel、WPS 复制单元格等文档型复制）：正文 + 单元格
 /// 渲染图同条入库（`kind: "both"`，键 = 正文），面板里缩略图插图片、正文
 /// 插文本。正文闸同 [`observe_text`]，图片闸同 [`observe_image`]；图不过闸
-/// 退化纯文本，正文不过闸（超限等）退化纯图片——两边都不丢。
+/// 退化纯文本，正文不过闸（超限等）退化纯图片——两边都不丢。命中敏感规则
+/// 时整条不入库并调度系统剪贴板自清。
 pub(crate) fn observe_text_with_image(text: &str, img: &image::RgbaImage) {
     if text.trim().is_empty() || text.len() > MAX_ENTRY_BYTES {
         observe_image(img);
@@ -447,6 +939,10 @@ pub(crate) fn observe_text_with_image(text: &str, img: &image::RgbaImage) {
     if suppressed_as_own_write(text, img) {
         return;
     }
+    if sensitive_reason_for_text(text) != SensitiveReason::None {
+        schedule_system_clear(ClearVerify::TextFingerprint(text_fingerprint(text)));
+        return;
+    }
     if let Err(e) = store_image_files(&id, img) {
         log::warn!("clipboard: image store failed: {e}");
         // 基线已消耗（自写抑制已记账），不能再走 `observe_text`（会被吞掉）。
@@ -456,6 +952,7 @@ pub(crate) fn observe_text_with_image(text: &str, img: &image::RgbaImage) {
     let limit = LIMIT.load(Ordering::SeqCst).clamp(5, 100) as usize;
     let _guard = CLIPBOARD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let mut store = load_unlocked();
+    prune_expired_unlocked(&mut store, now_ms());
     let name = format!("{id}.png");
     // 去重置顶：同图（同一次复制的渲染）与同正文的旧双载荷都算重复；同正文
     // 的**纯文本**条目是另一种载荷（键不撞，见 [`ClipboardEntry::key`]），保留
@@ -524,6 +1021,7 @@ pub(crate) fn observe_image(img: &image::RgbaImage) {
     let limit = LIMIT.load(Ordering::SeqCst).clamp(5, 100) as usize;
     let _guard = CLIPBOARD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let mut store = load_unlocked();
+    prune_expired_unlocked(&mut store, now_ms());
     let name = format!("{id}.png");
     // 同图已入库（纯图 / 双载荷）：原样置顶——双载荷的正文半份绝不因再次
     // 复制同一渲染而被纯图挤掉（0.19.2 审查 minor）。
@@ -556,9 +1054,16 @@ pub(crate) fn observe_image(img: &image::RgbaImage) {
 
 /// 当前最近剪贴板（最新在前）。采集关闭时仍返回已存内容（面板可展示、
 /// 可清空——总开关只管采集，不管已存数据的可见性；清空走 [`clear`]）。
+/// 若开启了普通历史 TTL，顺手剔除已过期条目并落盘。
 pub(crate) fn get_entries() -> Vec<ClipboardEntry> {
     let _guard = CLIPBOARD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    load_unlocked().items
+    let mut store = load_unlocked();
+    if prune_expired_unlocked(&mut store, now_ms()) {
+        if let Err(e) = save_unlocked(&store) {
+            log::warn!("clipboard: save after get_entries ttl prune failed: {e}");
+        }
+    }
+    store.items
 }
 
 /// 一键清空（隐私开关的一半）：历史 JSON 与图片 / 缩略图文件一起清。
@@ -572,9 +1077,13 @@ pub(crate) fn clear() -> Result<(), String> {
 pub(crate) fn remove_entry(key: &str) -> Result<(), String> {
     let _guard = CLIPBOARD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let mut store = load_unlocked();
+    let mut changed = prune_expired_unlocked(&mut store, now_ms());
     let before = store.items.len();
     store.items.retain(|item| item.key() != key);
-    if store.items.len() == before {
+    if store.items.len() != before {
+        changed = true;
+    }
+    if !changed {
         return Ok(());
     }
     save_unlocked(&store)
@@ -605,6 +1114,69 @@ fn dual_capture(text: &str, document_like: bool) -> bool {
     !text.trim().is_empty() && document_like
 }
 
+/// Windows 注册格式名标志（小写）：密码管理器 / 浏览器密码框写入剪贴板时
+/// 附带这些标准标记，指示剪贴板监控器与系统历史不得记录本次内容。
+const SENSITIVE_FORMAT_NAMES: &[&str] = &[
+    "excludeclipboardcontentfrommonitorprocessing",
+    "clipboard viewer ignore",
+];
+
+/// 注册 Windows 剪贴板格式 ID（直接走 `RegisterClipboardFormatW`，不额外开关
+/// 剪贴板，可安全在已打开剪贴板的持锁段内调用）。
+#[cfg(windows)]
+fn register_win_format(name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW;
+    let wide: Vec<u16> = name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let id = unsafe { RegisterClipboardFormatW(wide.as_ptr()) };
+    (id != 0).then_some(id)
+}
+
+/// 剪贴板是否被源应用标记为敏感（Windows：`ExcludeClipboardContentFromMonitorProcessing` /
+/// `Clipboard Viewer Ignore` / `CanIncludeInClipboardHistory == 0`；非 Windows
+/// 留桩返回 `false`，由文本启发式规则与 Hyprland `wl-copy --sensitive` 兜底）。
+#[cfg(windows)]
+fn is_system_marked_sensitive() -> bool {
+    let Ok(_open) = clipboard_win::Clipboard::new_attempts(5) else {
+        return false;
+    };
+    let can_include_id = register_win_format("CanIncludeInClipboardHistory");
+    let mut name_buf = [0u8; 256];
+    let mut has_can_include = false;
+    for id in clipboard_win::EnumFormats::new() {
+        if let Some(target) = can_include_id {
+            if id == target {
+                has_can_include = true;
+            }
+        }
+        if let Some(name) = clipboard_win::raw::format_name(id, (&mut name_buf[..]).into()) {
+            let lower = name.to_ascii_lowercase();
+            if SENSITIVE_FORMAT_NAMES.iter().any(|&s| s == lower) {
+                return true;
+            }
+        }
+    }
+    // `CanIncludeInClipboardHistory` 为 32-bit DWORD：0 表示禁止进入历史/监控。
+    if has_can_include {
+        if let Some(target) = can_include_id {
+            let mut buf = [0u8; 4];
+            if let Ok(4) = clipboard_win::raw::get(target, &mut buf) {
+                if u32::from_le_bytes(buf) == 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn is_system_marked_sensitive() -> bool {
+    false
+}
+
 /// 表格 / 文档型复制判定：剪贴板在图片之外还挂着表格交换格式（见
 /// [`TABLE_FORMAT_MARKERS`]），或 HTML Format 里是 `<table>` 表格。
 /// 只认这些强信号——复制图片时部分应用也会附带 HTML（`<img>`）/ RTF，
@@ -623,13 +1195,13 @@ fn document_like_copy() -> bool {
             }
         }
     }
-    let Some(html_id) = clipboard_win::register_format("HTML Format") else {
+    let Some(html_id) = register_win_format("HTML Format") else {
         return false;
     };
     // 只看头部 256 KB：`<table>` 在 CF_HTML 片段开头，超大表格不整份读进来
     // （`raw::get` 对小缓冲静默截断，缓冲给足常见前置样式余量）。
     let mut head = vec![0u8; 256 * 1024];
-    match clipboard_win::raw::get(u32::from(html_id), &mut head) {
+    match clipboard_win::raw::get(html_id, &mut head) {
         Ok(len) => html_contains_table(&head[..len]),
         Err(_) => false,
     }
@@ -642,10 +1214,11 @@ fn document_like_copy() -> bool {
     false
 }
 
-/// 读一次剪贴板：有图片按图片采（截图 / 复制图片），否则按文本采。
-/// 图片读失败只记 debug 并落到文本（文本通道的成败决定要不要补采）。
-/// 读失败（剪贴板正被别人占用）补采一次：瞬时占用期间的用户复制不能
-/// 就此永久丢失（`WM_CLIPBOARDUPDATE` 不会为同一次复制再发一次）。
+/// 读一次剪贴板：先查系统敏感标志（命中则跳过入库并调度系统剪贴板自清，
+/// 无需把密码正文读进内存）；否则有图片按图片采（截图 / 复制图片），否则按
+/// 文本采。图片读失败只记 debug 并落到文本（文本通道的成败决定要不要补采）。
+/// 读失败（剪贴板正被别人占用）补采一次：瞬时占用期间的用户复制不能就此
+/// 永久丢失（`WM_CLIPBOARDUPDATE` 不会为同一次复制再发一次）。
 fn poll_once() {
     if try_poll() {
         return;
@@ -654,8 +1227,15 @@ fn poll_once() {
     let _ = try_poll();
 }
 
-/// 单次采样。成功（含空剪贴板）返回 true；读故障返回 false（调用方补采）。
+/// 单次采样。成功（含空剪贴板 / 敏感拦截）返回 true；读故障返回 false（调用方补采）。
 fn try_poll() -> bool {
+    if ENABLED.load(Ordering::SeqCst)
+        && FILTER_SENSITIVE.load(Ordering::SeqCst)
+        && is_system_marked_sensitive()
+    {
+        schedule_system_clear(ClearVerify::SystemFlag);
+        return true;
+    }
     match read_clipboard_image() {
         Ok(Some(img)) => {
             // 表格 / 文档型复制（Excel、WPS 复制单元格）会附带单元格渲染位图：
@@ -687,6 +1267,142 @@ fn try_poll() -> bool {
             false
         }
     }
+}
+
+/// 清空系统剪贴板（先登记自写抑制避免回声；Windows 走 `clipboard_win::empty`，
+/// Hyprland 走 `wl-copy --clear`，其余 Unix 用空管道写入 `pbcopy`/`xclip` 降级）。
+fn clear_system_clipboard() -> Result<(), String> {
+    mark_self_write("");
+    #[cfg(windows)]
+    {
+        clipboard_win::empty().map_err(|e| format!("清空系统剪贴板失败: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        if crate::platform::is_hyprland_session() {
+            let status = std::process::Command::new("wl-copy")
+                .arg("--clear")
+                .env("XDG_SESSION_TYPE", "wayland")
+                .status()
+                .map_err(|e| format!("wl-copy --clear 失败: {e}"))?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err("wl-copy --clear 非零退出".into())
+            };
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut child = std::process::Command::new("pbcopy")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("pbcopy spawn 失败: {e}"))?;
+            drop(child.stdin.take());
+            let _ = child.wait();
+            return Ok(());
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let mut child = std::process::Command::new("xclip")
+                .args(["-selection", "clipboard"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("xclip spawn 失败: {e}"))?;
+            drop(child.stdin.take());
+            let _ = child.wait();
+            Ok(())
+        }
+    }
+}
+
+/// 核验到期任务对应的剪贴板是否仍是当初的敏感内容。读取失败（瞬时占用）
+/// 返回 `None`，让调用方短暂延迟重试一次而不是轻易放弃。
+fn verify_still_sensitive(verify: &ClearVerify) -> Option<bool> {
+    match verify {
+        ClearVerify::SystemFlag => Some(is_system_marked_sensitive()),
+        ClearVerify::TextFingerprint(expected) => match crate::translate::read_clipboard_text() {
+            Ok(current) => Some(text_fingerprint(&current) == *expected),
+            Err(_) => None,
+        },
+    }
+}
+
+/// 单一后台隐私定时线程：同时负责
+/// 1) 敏感内容到期自动清空系统剪贴板（代际 + 标志/指纹核验）；
+/// 2) 普通剪贴板历史 TTL 到期自动清理（含对应图片/缩略图并回调刷新面板）。
+fn spawn_privacy_timer_thread() {
+    let _ = std::thread::Builder::new()
+        .name("voicekey-clipboard-privacy".into())
+        .spawn(|| {
+            loop {
+                let wait = {
+                    let mut timer = PRIVACY_TIMER
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if timer.stopped {
+                        return;
+                    }
+                    let now = Instant::now();
+                    let next_clear = timer.pending_clear.as_ref().map(|p| p.due);
+                    let sleep_dur = match next_clear {
+                        Some(due) if due <= now => Duration::from_millis(0),
+                        Some(due) => due
+                            .saturating_duration_since(now)
+                            .min(PRIVACY_TICK_MAX),
+                        None => PRIVACY_TICK_MAX,
+                    };
+                    if !sleep_dur.is_zero() {
+                        let _ = PRIVACY_TIMER_CV.wait_timeout(timer, sleep_dur);
+                        None
+                    } else {
+                        let pending = timer.pending_clear.take();
+                        pending
+                    }
+                };
+
+                if let Some(pending) = wait {
+                    // 若期间关闭了敏感过滤或清空系统剪贴板，取消清空。
+                    if FILTER_SENSITIVE.load(Ordering::SeqCst)
+                        && CLEAR_SYSTEM_SECONDS.load(Ordering::SeqCst) > 0
+                    {
+                        match verify_still_sensitive(&pending.verify) {
+                            Some(true) => {
+                                if let Err(e) = clear_system_clipboard() {
+                                    log::debug!("clipboard: auto-clear system clipboard failed: {e}");
+                                }
+                            }
+                            Some(false) => {
+                                // 剪贴板已被用户复制成普通内容：绝不误清。
+                            }
+                            None => {
+                                // 剪贴板瞬时被占用：把尚未过期的任务重新挂回，稍后复核一次。
+                                let mut timer = PRIVACY_TIMER
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                if timer.clear_gen == pending.gen && timer.pending_clear.is_none() {
+                                    timer.pending_clear = Some(PendingSystemClear {
+                                        gen: pending.gen,
+                                        due: Instant::now() + Duration::from_millis(500),
+                                        verify: pending.verify,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if prune_expired_entries() {
+                    notify_expired_callback();
+                }
+            }
+        });
 }
 
 /// 读剪贴板图片（RGBA）。无图片返回 `Ok(None)`；占用等瞬时故障返回 `Err`。
@@ -1107,5 +1823,134 @@ mod tests {
         assert!(!html_contains_table(b"<img src=\"file:///C:/a.png\">"));
         assert!(!html_contains_table("<p>图片</p>".as_bytes()));
         assert!(!html_contains_table(b""));
+    }
+
+    #[test]
+    fn sensitive_classifier_catches_builtins_without_false_positives() {
+        let no_custom: &[String] = &[];
+
+        // 私钥 / 常见 API Key / JWT / 显式键值
+        assert_eq!(
+            classify_sensitive_text(
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----",
+                no_custom
+            ),
+            SensitiveReason::BuiltinRule
+        );
+        assert_eq!(
+            classify_sensitive_text(
+                "export OPENAI_API_KEY=\"sk-proj-abcdef1234567890XYZ\"",
+                no_custom
+            ),
+            SensitiveReason::BuiltinRule
+        );
+        assert_eq!(
+            classify_sensitive_text("token: ghp_1234567890abcdefghij1234567890", no_custom),
+            SensitiveReason::BuiltinRule
+        );
+        assert_eq!(
+            classify_sensitive_text("AKIAIOSFODNN7EXAMPLE", no_custom),
+            SensitiveReason::BuiltinRule
+        );
+        assert_eq!(
+            classify_sensitive_text(
+                "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+                no_custom
+            ),
+            SensitiveReason::BuiltinRule
+        );
+        assert_eq!(
+            classify_sensitive_text("password=MyS3cr3tPass!", no_custom),
+            SensitiveReason::BuiltinRule
+        );
+        assert_eq!(
+            classify_sensitive_text("密码：Zh1ruo#2026", no_custom),
+            SensitiveReason::BuiltinRule
+        );
+
+        // 普通文本 / 占位示例 / 解释句 / 短串不误杀
+        assert_eq!(
+            classify_sensitive_text("明天上午十点开会讨论剪贴板方案", no_custom),
+            SensitiveReason::None
+        );
+        assert_eq!(
+            classify_sensitive_text("password=******", no_custom),
+            SensitiveReason::None
+        );
+        assert_eq!(
+            classify_sensitive_text("密码：请至少包含8位字母和数字", no_custom),
+            SensitiveReason::None
+        );
+        assert_eq!(
+            classify_sensitive_text("sk-1234", no_custom),
+            SensitiveReason::None
+        );
+        assert_eq!(
+            classify_sensitive_text(
+                "Remember: password: must be at least 12 characters long.",
+                no_custom
+            ),
+            SensitiveReason::None
+        );
+
+        // 自定义敏感词（大小写不敏感）
+        let custom = vec!["corp-vpn".to_string(), "内部密钥".to_string()];
+        assert_eq!(
+            classify_sensitive_text("Endpoint: CORP-VPN gateway", &custom),
+            SensitiveReason::CustomKeyword
+        );
+        assert_eq!(
+            classify_sensitive_text("这是内部密钥的一部分", &custom),
+            SensitiveReason::CustomKeyword
+        );
+        assert_eq!(
+            classify_sensitive_text("普通通知文本", &custom),
+            SensitiveReason::None
+        );
+    }
+
+    #[test]
+    fn ttl_partition_prunes_only_expired_entries() {
+        let now = 10_000_000u64;
+        let mut store = ClipboardStore {
+            items: vec![
+                ClipboardEntry {
+                    text: "fresh".into(),
+                    kind: "text".into(),
+                    image: None,
+                    width: None,
+                    height: None,
+                    timestamp: now - 30_000,
+                },
+                ClipboardEntry {
+                    text: "old".into(),
+                    kind: "text".into(),
+                    image: None,
+                    width: None,
+                    height: None,
+                    timestamp: now - 120_000,
+                },
+            ],
+        };
+        // ttl = 60s：第一条保留，第二条清掉。
+        assert!(partition_expired_entries(&mut store, now, 60_000));
+        assert_eq!(store.items.len(), 1);
+        assert_eq!(store.items[0].text, "fresh");
+
+        // 再跑一次无变化。
+        assert!(!partition_expired_entries(&mut store, now, 60_000));
+
+        // 极旧时钟（now < ttl）不会因下溢误删新条目。
+        assert!(!partition_expired_entries(&mut store, 10_000, 60_000));
+        assert_eq!(store.items.len(), 1);
+    }
+
+    #[test]
+    fn clear_verify_fingerprint_changes_when_clipboard_replaced() {
+        let secret_fp = text_fingerprint("MyS3cr3tPassword!");
+        let replaced = text_fingerprint("普通新复制的会议纪要");
+        let verify = ClearVerify::TextFingerprint(secret_fp.clone());
+        assert_eq!(verify, ClearVerify::TextFingerprint(secret_fp));
+        assert_ne!(verify, ClearVerify::TextFingerprint(replaced));
     }
 }

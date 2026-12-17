@@ -99,6 +99,7 @@ import {
   isRefineConfigComplete,
   isRefineConnectionCacheFresh,
   markRefineConnectionValidated,
+  MAX_CLIPBOARD_KEYWORD_LENGTH,
   normalizeInjectConfig,
   normalizePickerConfig,
   normalizeRendererConfig,
@@ -1140,12 +1141,14 @@ export default function SettingsPage() {
 
   // ---- 快速插入面板（鼠标侧键）-------------------------------------------
   const [userSnippetsDraft, setUserSnippetsDraft] = useState('')
+  const [clipboardKeywordsDraft, setClipboardKeywordsDraft] = useState('')
   const [snippetCandidates, setSnippetCandidates] = useState<string[]>([])
   const [clearingClipboard, setClearingClipboard] = useState(false)
 
   useEffect(() => {
     if (isConfigLoading) return
     setUserSnippetsDraft((config.picker?.userSnippets ?? []).join('\n'))
+    setClipboardKeywordsDraft((config.picker?.clipboardCustomKeywords ?? []).join('\n'))
     // 只在配置加载完成后同步一次草稿，避免打字被归一化回写打断。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isConfigLoading])
@@ -1169,6 +1172,16 @@ export default function SettingsPage() {
   const handleUserSnippetsChange = (raw: string) => {
     setUserSnippetsDraft(raw)
     handlePickerChange({ userSnippets: normalizeUserGlossary(raw.split('\n'), MAX_SNIPPET_LENGTH) })
+  }
+
+  const handleClipboardKeywordsChange = (raw: string) => {
+    setClipboardKeywordsDraft(raw)
+    handlePickerChange({
+      clipboardCustomKeywords: normalizeUserGlossary(
+        raw.split(/\r?\n/),
+        MAX_CLIPBOARD_KEYWORD_LENGTH,
+      ),
+    })
   }
 
   const handleConfirmCandidate = (candidate: string) => {
@@ -2775,17 +2788,126 @@ export default function SettingsPage() {
                         </SelectContent>
                       </Select>
                     </div>
-                    <div className="flex items-end">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="no-drag"
-                        disabled={isConfigLoading || clearingClipboard}
-                        onClick={handleClearClipboard}
+                    <div className="space-y-1.5">
+                      <Label htmlFor="pickerClipboardTtl">
+                        {t('settings.picker.clipboardTtlMinutes')}
+                      </Label>
+                      <Select
+                        value={String(config.picker?.clipboardTtlMinutes ?? 0)}
+                        onValueChange={(value) =>
+                          handlePickerChange({ clipboardTtlMinutes: Number(value) })
+                        }
                       >
-                        {t('settings.picker.clearClipboard')}
-                      </Button>
+                        <SelectTrigger id="pickerClipboardTtl" className="no-drag w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {[
+                            { value: '0', label: t('settings.picker.clipboardTtlNever') },
+                            { value: '5', label: t('settings.picker.clipboardTtl5m') },
+                            { value: '30', label: t('settings.picker.clipboardTtl30m') },
+                            { value: '60', label: t('settings.picker.clipboardTtl1h') },
+                            { value: '1440', label: t('settings.picker.clipboardTtl1d') },
+                          ].map((option) => (
+                            <SelectItem key={option.value} value={option.value}>
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                     </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {t('settings.picker.clipboardTtlMinutesHelp')}
+                  </p>
+
+                  <ToggleRow
+                    title={t('settings.picker.clipboardFilterSensitive')}
+                    desc={t('settings.picker.clipboardFilterSensitiveHelp')}
+                    checked={config.picker?.clipboardFilterSensitive ?? true}
+                    disabled={isConfigLoading}
+                    onChange={(checked) =>
+                      handlePickerChange({ clipboardFilterSensitive: checked })
+                    }
+                  />
+
+                  {(config.picker?.clipboardFilterSensitive ?? true) && (
+                    <div className="space-y-4">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="clipboardCustomKeywords">
+                          {t('settings.picker.clipboardCustomKeywords')}
+                        </Label>
+                        <Textarea
+                          id="clipboardCustomKeywords"
+                          className="no-drag min-h-[72px]"
+                          placeholder={t('settings.picker.clipboardCustomKeywordsPlaceholder')}
+                          value={clipboardKeywordsDraft}
+                          onChange={(event) => handleClipboardKeywordsChange(event.target.value)}
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          {t('settings.picker.clipboardCustomKeywordsHelp')}
+                        </p>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="pickerClipboardClearSeconds">
+                          {t('settings.picker.clipboardClearSystemSeconds')}
+                        </Label>
+                        <Select
+                          value={String(config.picker?.clipboardClearSystemSeconds ?? 30)}
+                          onValueChange={(value) =>
+                            handlePickerChange({ clipboardClearSystemSeconds: Number(value) })
+                          }
+                        >
+                          <SelectTrigger
+                            id="pickerClipboardClearSeconds"
+                            className="no-drag w-full sm:w-64"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {[
+                              { value: '0', label: t('settings.picker.clipboardClearOff') },
+                              {
+                                value: '15',
+                                label: t('settings.picker.clipboardClearSeconds', { seconds: 15 }),
+                              },
+                              {
+                                value: '30',
+                                label: t('settings.picker.clipboardClearSeconds', { seconds: 30 }),
+                              },
+                              {
+                                value: '60',
+                                label: t('settings.picker.clipboardClearSeconds', { seconds: 60 }),
+                              },
+                              {
+                                value: '120',
+                                label: t('settings.picker.clipboardClearSeconds', { seconds: 120 }),
+                              },
+                            ].map((option) => (
+                              <SelectItem key={option.value} value={option.value}>
+                                {option.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <p className="text-xs text-muted-foreground">
+                          {t('settings.picker.clipboardClearSystemSecondsHelp')}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="no-drag"
+                      disabled={isConfigLoading || clearingClipboard}
+                      onClick={handleClearClipboard}
+                    >
+                      {t('settings.picker.clearClipboard')}
+                    </Button>
                   </div>
 
                   <ToggleRow

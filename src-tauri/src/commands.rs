@@ -1694,6 +1694,12 @@ pub fn set_config(
     crate::mouse::set_hub_side_buttons(merged.picker.hub_button_mask());
     crate::clipboard::set_enabled(merged.picker.clipboard_enabled);
     crate::clipboard::set_limit(merged.picker.clipboard_limit);
+    crate::clipboard::apply_privacy_policy(
+        merged.picker.clipboard_filter_sensitive,
+        &merged.picker.clipboard_custom_keywords,
+        merged.picker.clipboard_clear_system_seconds,
+        merged.picker.clipboard_ttl_minutes,
+    );
     let mut hotkey_rolled_back = false;
     if let Err(err) = hotkey::rebind(&app, &merged.hotkey) {
         // Re-bind the previous accelerators so PTT keeps working, and restore

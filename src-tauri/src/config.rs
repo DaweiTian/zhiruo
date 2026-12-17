@@ -129,6 +129,32 @@ pub struct PickerConfig {
         deserialize_with = "de_lenient_clipboard_limit"
     )]
     pub clipboard_limit: u32,
+    /// 自动忽略敏感剪贴板内容（系统敏感标志 + 内置高置信度密钥/私钥模式 +
+    /// [`Self::clipboard_custom_keywords`] 自定义词）。默认开启；命中即不入库。
+    #[serde(
+        default = "default_true",
+        deserialize_with = "de_lenient_clipboard_filter_sensitive"
+    )]
+    pub clipboard_filter_sensitive: bool,
+    /// 自定义剪贴板敏感关键词（不区分大小写子串匹配；上限 100 条 × 64 字符）。
+    /// 加载走 [`de_lenient_clipboard_custom_keywords`]；invoke 边界走
+    /// [`normalize_clipboard_custom_keywords`]。
+    #[serde(default, deserialize_with = "de_lenient_clipboard_custom_keywords")]
+    pub clipboard_custom_keywords: Vec<String>,
+    /// 命中敏感内容后多少秒自动清空系统剪贴板（`0` = 不清空，`5..=300` 秒）。
+    /// 到期前比对剪贴板内容指纹未变才清空，绝不误清用户随后复制的普通内容。
+    #[serde(
+        default = "default_clipboard_clear_system_seconds",
+        deserialize_with = "de_lenient_clipboard_clear_system_seconds"
+    )]
+    pub clipboard_clear_system_seconds: u32,
+    /// 普通剪贴板历史自动过期分钟数（`0` = 永不过期，`1..=10080` 分钟 = 7 天）。
+    /// 过期条目及其图片/缩略图会被自动清理。
+    #[serde(
+        default = "default_clipboard_ttl_minutes",
+        deserialize_with = "de_lenient_clipboard_ttl_minutes"
+    )]
+    pub clipboard_ttl_minutes: u32,
     /// 从历史转写中学习常用词候选（只进候选列表，人工确认才入库）。
     pub learn_snippets: bool,
     /// 手动管理的常用词（`userSnippets`）。加载走 [`de_lenient_user_snippets`]：
@@ -157,6 +183,10 @@ impl Default for PickerConfig {
             hub_button: default_hub_button(),
             clipboard_enabled: true,
             clipboard_limit: default_clipboard_limit(),
+            clipboard_filter_sensitive: default_true(),
+            clipboard_custom_keywords: Vec::new(),
+            clipboard_clear_system_seconds: default_clipboard_clear_system_seconds(),
+            clipboard_ttl_minutes: default_clipboard_ttl_minutes(),
             learn_snippets: true,
             user_snippets: Vec::new(),
             panel_width: default_panel_width(),
@@ -166,6 +196,14 @@ impl Default for PickerConfig {
 
 fn default_clipboard_limit() -> u32 {
     30
+}
+
+fn default_clipboard_clear_system_seconds() -> u32 {
+    30
+}
+
+fn default_clipboard_ttl_minutes() -> u32 {
+    0
 }
 
 /// 面板宽度的合法区间（逻辑 px）：太窄挤不下正文，太宽失了「速插」形态。
@@ -244,6 +282,72 @@ where
             .map(|v| v.clamp(5, 100) as u32)
             .unwrap_or_else(default_clipboard_limit),
         _ => default_clipboard_limit(),
+    })
+}
+
+fn de_lenient_clipboard_filter_sensitive<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(true))
+}
+
+fn de_lenient_clipboard_custom_keywords<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(items) = value.as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut terms: Vec<String> = Vec::new();
+    for item in items {
+        let Some(s) = item.as_str() else {
+            continue;
+        };
+        let cleaned: String = s.chars().filter(|c| !c.is_control()).collect();
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 64 {
+            continue;
+        }
+        if !terms.iter().any(|t| t == trimmed) {
+            terms.push(trimmed.to_string());
+            if terms.len() >= 100 {
+                break;
+            }
+        }
+    }
+    Ok(terms)
+}
+
+fn de_lenient_clipboard_clear_system_seconds<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .and_then(|v| normalize_clipboard_clear_system_seconds(&serde_json::json!(v)))
+            .unwrap_or_else(default_clipboard_clear_system_seconds),
+        _ => default_clipboard_clear_system_seconds(),
+    })
+}
+
+fn de_lenient_clipboard_ttl_minutes<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .and_then(|v| normalize_clipboard_ttl_minutes(&serde_json::json!(v)))
+            .unwrap_or_else(default_clipboard_ttl_minutes),
+        _ => default_clipboard_ttl_minutes(),
     })
 }
 
@@ -1144,6 +1248,68 @@ pub fn normalize_clipboard_limit(raw: &serde_json::Value) -> Option<u32> {
     raw.as_u64().map(|n| n.clamp(5, 100) as u32)
 }
 
+/// 敏感内容自动清空系统剪贴板秒数：`0`（关闭）或 `5..=300`。其余返回 `None`。
+pub fn normalize_clipboard_clear_system_seconds(raw: &serde_json::Value) -> Option<u32> {
+    let n = raw.as_u64()?;
+    if n == 0 {
+        Some(0)
+    } else if (5..=300).contains(&n) {
+        Some(n as u32)
+    } else {
+        None
+    }
+}
+
+/// 普通剪贴板历史自动过期分钟数：`0`（永不过期）或 `1..=10080`（7 天）。
+/// 其余返回 `None`。
+pub fn normalize_clipboard_ttl_minutes(raw: &serde_json::Value) -> Option<u32> {
+    let n = raw.as_u64()?;
+    if n == 0 {
+        Some(0)
+    } else if (1..=10080).contains(&n) {
+        Some(n as u32)
+    } else {
+        None
+    }
+}
+
+/// invoke 边界校验剪贴板自定义敏感词（`picker.clipboardCustomKeywords`）：
+/// 与 [`normalize_user_glossary`] 同一纪律（上限 100 条 × 64 字符，剥除控制字符、
+/// 清洗空串与重复）。
+pub fn normalize_clipboard_custom_keywords(
+    raw: Option<&serde_json::Value>,
+) -> Result<Vec<String>, String> {
+    let Some(value) = raw else {
+        return Ok(Vec::new());
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| "picker.clipboardCustomKeywords must be an array of strings".to_string())?;
+    let mut terms: Vec<String> = Vec::new();
+    for item in items {
+        let s = item
+            .as_str()
+            .ok_or_else(|| "picker.clipboardCustomKeywords must contain only strings".to_string())?;
+        let cleaned: String = s.chars().filter(|c| !c.is_control()).collect();
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > 64 {
+            return Err(
+                "picker.clipboardCustomKeywords entries must be at most 64 characters".into(),
+            );
+        }
+        if !terms.iter().any(|t| t == trimmed) {
+            terms.push(trimmed.to_string());
+        }
+    }
+    if terms.len() > 100 {
+        return Err("picker.clipboardCustomKeywords supports at most 100 entries".into());
+    }
+    Ok(terms)
+}
+
 /// `panelWidth` 的 merge 边界归一：数字夹取 240–720，其余（字符串 / null）
 /// 忽略（保留旧值）——与 [`normalize_clipboard_limit`] 同一纪律。
 pub fn normalize_panel_width(raw: &serde_json::Value) -> Option<f64> {
@@ -1544,6 +1710,25 @@ impl ConfigStore {
                 if let Some(v) = obj.get("clipboardLimit") {
                     if let Some(limit) = normalize_clipboard_limit(v) {
                         merged.picker.clipboard_limit = limit;
+                    }
+                }
+                if let Some(v) = obj.get("clipboardFilterSensitive").and_then(|v| v.as_bool()) {
+                    merged.picker.clipboard_filter_sensitive = v;
+                }
+                if let Some(v) = obj.get("clipboardCustomKeywords") {
+                    if !v.is_null() {
+                        merged.picker.clipboard_custom_keywords =
+                            normalize_clipboard_custom_keywords(Some(v))?;
+                    }
+                }
+                if let Some(v) = obj.get("clipboardClearSystemSeconds") {
+                    if let Some(seconds) = normalize_clipboard_clear_system_seconds(v) {
+                        merged.picker.clipboard_clear_system_seconds = seconds;
+                    }
+                }
+                if let Some(v) = obj.get("clipboardTtlMinutes") {
+                    if let Some(minutes) = normalize_clipboard_ttl_minutes(v) {
+                        merged.picker.clipboard_ttl_minutes = minutes;
                     }
                 }
                 if let Some(v) = obj.get("learnSnippets").and_then(|v| v.as_bool()) {
@@ -2297,5 +2482,150 @@ mod tests {
     fn storage_root_toggles_between_the_two_kinds() {
         assert_eq!(StorageRoot::AppData.toggled(), StorageRoot::Portable);
         assert_eq!(StorageRoot::Portable.toggled(), StorageRoot::AppData);
+    }
+
+    #[test]
+    fn clipboard_privacy_fields_normalize_and_deserialize_leniently() {
+        let parse = |raw: &str| -> PickerConfig {
+            serde_json::from_str(raw).expect("lenient picker config must deserialize")
+        };
+        // 缺省值：过滤开、无自定义词、30 秒清空系统剪贴板、TTL 0（永不过期）。
+        let def = parse("{}");
+        assert!(def.clipboard_filter_sensitive);
+        assert!(def.clipboard_custom_keywords.is_empty());
+        assert_eq!(def.clipboard_clear_system_seconds, 30);
+        assert_eq!(def.clipboard_ttl_minutes, 0);
+
+        // 合法值正确读入。
+        let ok = parse(
+            r#"{
+                "clipboardFilterSensitive": false,
+                "clipboardCustomKeywords": [" 密码 ", "Token", "密码", "", 42],
+                "clipboardClearSystemSeconds": 15,
+                "clipboardTtlMinutes": 60
+            }"#,
+        );
+        assert!(!ok.clipboard_filter_sensitive);
+        assert_eq!(
+            ok.clipboard_custom_keywords,
+            vec!["密码".to_string(), "Token".to_string()]
+        );
+        assert_eq!(ok.clipboard_clear_system_seconds, 15);
+        assert_eq!(ok.clipboard_ttl_minutes, 60);
+
+        // 关闭态 0 合法，非法值与坏类型退回默认。
+        let off = parse(r#"{"clipboardClearSystemSeconds":0,"clipboardTtlMinutes":0}"#);
+        assert_eq!(off.clipboard_clear_system_seconds, 0);
+        assert_eq!(off.clipboard_ttl_minutes, 0);
+
+        let bad = parse(
+            r#"{
+                "clipboardFilterSensitive": "no",
+                "clipboardCustomKeywords": 123,
+                "clipboardClearSystemSeconds": 3,
+                "clipboardTtlMinutes": 99999
+            }"#,
+        );
+        assert!(bad.clipboard_filter_sensitive);
+        assert!(bad.clipboard_custom_keywords.is_empty());
+        assert_eq!(bad.clipboard_clear_system_seconds, 30);
+        assert_eq!(bad.clipboard_ttl_minutes, 0);
+
+        // normalize 边界。
+        assert_eq!(
+            normalize_clipboard_clear_system_seconds(&serde_json::json!(0)),
+            Some(0)
+        );
+        assert_eq!(
+            normalize_clipboard_clear_system_seconds(&serde_json::json!(5)),
+            Some(5)
+        );
+        assert_eq!(
+            normalize_clipboard_clear_system_seconds(&serde_json::json!(300)),
+            Some(300)
+        );
+        assert_eq!(
+            normalize_clipboard_clear_system_seconds(&serde_json::json!(4)),
+            None
+        );
+        assert_eq!(
+            normalize_clipboard_clear_system_seconds(&serde_json::json!(301)),
+            None
+        );
+        assert_eq!(
+            normalize_clipboard_ttl_minutes(&serde_json::json!(0)),
+            Some(0)
+        );
+        assert_eq!(
+            normalize_clipboard_ttl_minutes(&serde_json::json!(1)),
+            Some(1)
+        );
+        assert_eq!(
+            normalize_clipboard_ttl_minutes(&serde_json::json!(10080)),
+            Some(10080)
+        );
+        assert_eq!(
+            normalize_clipboard_ttl_minutes(&serde_json::json!(10081)),
+            None
+        );
+    }
+
+    #[test]
+    fn clipboard_privacy_fields_merge_field_by_field() {
+        let root = temp_root("clipboard-privacy-merge");
+        let store = ConfigStore {
+            path: root.join("voice-key-config.json"),
+        };
+
+        let merged = store
+            .merge(&serde_json::json!({
+                "picker": {
+                    "clipboardFilterSensitive": false,
+                    "clipboardCustomKeywords": ["secret", " 内部密钥 ", "secret"],
+                    "clipboardClearSystemSeconds": 60,
+                    "clipboardTtlMinutes": 30
+                }
+            }))
+            .unwrap();
+        assert!(!merged.picker.clipboard_filter_sensitive);
+        assert_eq!(
+            merged.picker.clipboard_custom_keywords,
+            vec!["secret".to_string(), "内部密钥".to_string()]
+        );
+        assert_eq!(merged.picker.clipboard_clear_system_seconds, 60);
+        assert_eq!(merged.picker.clipboard_ttl_minutes, 30);
+
+        // 非法值保留旧值，不重置其他字段。
+        let merged = store
+            .merge(&serde_json::json!({
+                "picker": {
+                    "clipboardClearSystemSeconds": 2,
+                    "clipboardTtlMinutes": -5
+                }
+            }))
+            .unwrap();
+        assert!(!merged.picker.clipboard_filter_sensitive);
+        assert_eq!(merged.picker.clipboard_clear_system_seconds, 60);
+        assert_eq!(merged.picker.clipboard_ttl_minutes, 30);
+
+        // 清空自定义词数组与归零开关。
+        let merged = store
+            .merge(&serde_json::json!({
+                "picker": {
+                    "clipboardCustomKeywords": [],
+                    "clipboardClearSystemSeconds": 0,
+                    "clipboardTtlMinutes": 0
+                }
+            }))
+            .unwrap();
+        assert!(merged.picker.clipboard_custom_keywords.is_empty());
+        assert_eq!(merged.picker.clipboard_clear_system_seconds, 0);
+        assert_eq!(merged.picker.clipboard_ttl_minutes, 0);
+
+        assert!(store
+            .merge(&serde_json::json!({ "picker": { "clipboardCustomKeywords": [42] } }))
+            .is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

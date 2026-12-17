@@ -592,3 +592,38 @@ describe('isAsrConfigDirty', () => {
     expect(isAsrConfigDirty(base, base)).toBe(false)
   })
 })
+
+describe('picker clipboard privacy normalization', () => {
+  it('applies safe defaults and validates privacy fields', () => {
+    const defaults = normalizePickerConfig(undefined)
+    expect(defaults.clipboardFilterSensitive).toBe(true)
+    expect(defaults.clipboardCustomKeywords).toEqual([])
+    expect(defaults.clipboardClearSystemSeconds).toBe(30)
+    expect(defaults.clipboardTtlMinutes).toBe(0)
+
+    const custom = normalizePickerConfig({
+      clipboardFilterSensitive: false,
+      clipboardCustomKeywords: [' 密码 ', '密码', '', 'a'.repeat(65), 'token'],
+      clipboardClearSystemSeconds: 15,
+      clipboardTtlMinutes: 60,
+    })
+    expect(custom.clipboardFilterSensitive).toBe(false)
+    expect(custom.clipboardCustomKeywords).toEqual(['密码', 'token'])
+    expect(custom.clipboardClearSystemSeconds).toBe(15)
+    expect(custom.clipboardTtlMinutes).toBe(60)
+
+    const off = normalizePickerConfig({
+      clipboardClearSystemSeconds: 0,
+      clipboardTtlMinutes: 0,
+    })
+    expect(off.clipboardClearSystemSeconds).toBe(0)
+    expect(off.clipboardTtlMinutes).toBe(0)
+
+    const invalid = normalizePickerConfig({
+      clipboardClearSystemSeconds: 3,
+      clipboardTtlMinutes: 99999,
+    })
+    expect(invalid.clipboardClearSystemSeconds).toBe(30)
+    expect(invalid.clipboardTtlMinutes).toBe(0)
+  })
+})

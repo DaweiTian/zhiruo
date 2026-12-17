@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.23.0](https://github.com/DaweiTian/zhiruo/compare/v0.22.5...v0.23.0) (2026-12-17)
+
+剪贴板隐私防护批次：敏感内容入口过滤不落盘、敏感项延时自动清空系统剪贴板、普通历史自动过期。
+
+### Features
+
+- **clipboard:** 新增三层剪贴板隐私防护——Windows 敏感标志检测（`ExcludeClipboardContentFromMonitorProcessing` / `Clipboard Viewer Ignore` / `CanIncludeInClipboardHistory == 0`）与内置高置信度密钥/私钥规则 + 自定义敏感词过滤（命中不入库）、敏感内容延时自动清空系统剪贴板（默认 30s，可配置或关闭）、普通历史自动过期 TTL（支持 5 分钟至 1 天，自动删条目及图片缩略图）；设置页速插区提供完整配置项 ([be723a6](https://github.com/DaweiTian/zhiruo/commit/be723a6), [bc921cf](https://github.com/DaweiTian/zhiruo/commit/bc921cf))
+
+### Bug Fixes
+
+- **clipboard:** 五轮审查修复——Windows 系统剪贴板清空与 CF_DIB 回退补齐 `OpenClipboard` 守卫并原子化校验与清空（消除 1418 错误与 TOCTOU 竞态）、敏感过滤规则精准化（支持多行 `.env` / 环境变量前缀 / 引号值并消除常见误杀）、用户重复复制同敏感文本正确重置计时、大小写不敏感去重，以及设置页中文输入法组词与下拉非预设值守卫 ([bc921cf](https://github.com/DaweiTian/zhiruo/commit/bc921cf))
+
 ### [0.22.5](https://github.com/DaweiTian/zhiruo/compare/v0.22.2...v0.22.5) (2026-12-06)
 
 UI 修正批次：侧栏折叠按钮吸附分界线、hub 空选区提醒更短更准、科幻主题描边去蓝调。

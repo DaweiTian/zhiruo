@@ -335,7 +335,7 @@
       "clipboardEnabledHelp": "在本地保存最近复制的文字与图片（只存本地，不上云、不进日志）。支持自动忽略敏感内容、定时清空系统剪贴板或一键清空。",
       "clipboardLimit": "剪贴板条数上限",
       "clipboardFilterSensitive": "自动忽略敏感内容",
-      "clipboardFilterSensitiveHelp": "检测到密码管理器标志、私钥、常见 API Key 或下方自定义关键词时，不写入本地剪贴板历史。",
+      "clipboardFilterSensitiveHelp": "检测到密码管理器标志、私钥、常见 API Key 或下方自定义关键词时，不写入本地剪贴板历史；关闭此项也会停用敏感项自动清空系统剪贴板。",
       "clipboardCustomKeywords": "自定义敏感关键词",
       "clipboardCustomKeywordsHelp": "每行一个关键词（不区分大小写），复制内容包含任一词时不写入剪贴板历史。最多 100 条 × 64 字符。",
       "clipboardCustomKeywordsPlaceholder": "例如：内部系统\nprod_token\n银行卡",

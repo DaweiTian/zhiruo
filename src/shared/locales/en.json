@@ -335,7 +335,7 @@
       "clipboardEnabledHelp": "Keep the most recently copied text and images locally (never uploaded, never logged). You can ignore sensitive items, auto-clear the system clipboard, or wipe history anytime.",
       "clipboardLimit": "Clipboard entries",
       "clipboardFilterSensitive": "Ignore sensitive content",
-      "clipboardFilterSensitiveHelp": "Skip saving items flagged by password managers, private keys, common API keys, or matching your custom keywords below.",
+      "clipboardFilterSensitiveHelp": "Skip saving items flagged by password managers, private keys, common API keys, or matching your custom keywords below; turning this off also disables auto-clearing the system clipboard for sensitive items.",
       "clipboardCustomKeywords": "Custom sensitive keywords",
       "clipboardCustomKeywordsHelp": "One keyword per line (case-insensitive). Clipboard items containing any keyword will not be saved. Up to 100 entries × 64 chars.",
       "clipboardCustomKeywordsPlaceholder": "e.g. internal-vpn\nprod_token\nssn",

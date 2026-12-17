@@ -99,7 +99,7 @@ import {
   isRefineConfigComplete,
   isRefineConnectionCacheFresh,
   markRefineConnectionValidated,
-  MAX_CLIPBOARD_KEYWORD_LENGTH,
+  normalizeClipboardCustomKeywords,
   normalizeInjectConfig,
   normalizePickerConfig,
   normalizeRendererConfig,
@@ -1169,19 +1169,22 @@ export default function SettingsPage() {
     }))
   }
 
-  const handleUserSnippetsChange = (raw: string) => {
+  const handleUserSnippetsChange = (raw: string, commit = true) => {
     setUserSnippetsDraft(raw)
-    handlePickerChange({ userSnippets: normalizeUserGlossary(raw.split('\n'), MAX_SNIPPET_LENGTH) })
+    if (commit) {
+      handlePickerChange({
+        userSnippets: normalizeUserGlossary(raw.split(/\r?\n/), MAX_SNIPPET_LENGTH),
+      })
+    }
   }
 
-  const handleClipboardKeywordsChange = (raw: string) => {
+  const handleClipboardKeywordsChange = (raw: string, commit = true) => {
     setClipboardKeywordsDraft(raw)
-    handlePickerChange({
-      clipboardCustomKeywords: normalizeUserGlossary(
-        raw.split(/\r?\n/),
-        MAX_CLIPBOARD_KEYWORD_LENGTH,
-      ),
-    })
+    if (commit) {
+      handlePickerChange({
+        clipboardCustomKeywords: normalizeClipboardCustomKeywords(raw.split(/\r?\n/)),
+      })
+    }
   }
 
   const handleConfirmCandidate = (candidate: string) => {
@@ -2792,29 +2795,41 @@ export default function SettingsPage() {
                       <Label htmlFor="pickerClipboardTtl">
                         {t('settings.picker.clipboardTtlMinutes')}
                       </Label>
-                      <Select
-                        value={String(config.picker?.clipboardTtlMinutes ?? 0)}
-                        onValueChange={(value) =>
-                          handlePickerChange({ clipboardTtlMinutes: Number(value) })
+                      {(() => {
+                        const ttlValue = config.picker?.clipboardTtlMinutes ?? 0
+                        const ttlOptions = [
+                          { value: 0, label: t('settings.picker.clipboardTtlNever') },
+                          { value: 5, label: t('settings.picker.clipboardTtl5m') },
+                          { value: 30, label: t('settings.picker.clipboardTtl30m') },
+                          { value: 60, label: t('settings.picker.clipboardTtl1h') },
+                          { value: 1440, label: t('settings.picker.clipboardTtl1d') },
+                        ]
+                        if (!ttlOptions.some((opt) => opt.value === ttlValue)) {
+                          ttlOptions.push({
+                            value: ttlValue,
+                            label: `${ttlValue} min`,
+                          })
                         }
-                      >
-                        <SelectTrigger id="pickerClipboardTtl" className="no-drag w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {[
-                            { value: '0', label: t('settings.picker.clipboardTtlNever') },
-                            { value: '5', label: t('settings.picker.clipboardTtl5m') },
-                            { value: '30', label: t('settings.picker.clipboardTtl30m') },
-                            { value: '60', label: t('settings.picker.clipboardTtl1h') },
-                            { value: '1440', label: t('settings.picker.clipboardTtl1d') },
-                          ].map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                        return (
+                          <Select
+                            value={String(ttlValue)}
+                            onValueChange={(value) =>
+                              handlePickerChange({ clipboardTtlMinutes: Number(value) })
+                            }
+                          >
+                            <SelectTrigger id="pickerClipboardTtl" className="no-drag w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {ttlOptions.map((option) => (
+                                <SelectItem key={option.value} value={String(option.value)}>
+                                  {option.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )
+                      })()}
                     </div>
                   </div>
                   <p className="text-xs text-muted-foreground">
@@ -2840,9 +2855,21 @@ export default function SettingsPage() {
                         <Textarea
                           id="clipboardCustomKeywords"
                           className="no-drag min-h-[72px]"
+                          disabled={isConfigLoading}
                           placeholder={t('settings.picker.clipboardCustomKeywordsPlaceholder')}
                           value={clipboardKeywordsDraft}
-                          onChange={(event) => handleClipboardKeywordsChange(event.target.value)}
+                          onChange={(event) =>
+                            handleClipboardKeywordsChange(
+                              event.target.value,
+                              !(
+                                event.nativeEvent instanceof InputEvent &&
+                                event.nativeEvent.isComposing
+                              ),
+                            )
+                          }
+                          onCompositionEnd={(event) =>
+                            handleClipboardKeywordsChange(event.currentTarget.value, true)
+                          }
                         />
                         <p className="text-xs text-muted-foreground">
                           {t('settings.picker.clipboardCustomKeywordsHelp')}
@@ -2853,44 +2880,58 @@ export default function SettingsPage() {
                         <Label htmlFor="pickerClipboardClearSeconds">
                           {t('settings.picker.clipboardClearSystemSeconds')}
                         </Label>
-                        <Select
-                          value={String(config.picker?.clipboardClearSystemSeconds ?? 30)}
-                          onValueChange={(value) =>
-                            handlePickerChange({ clipboardClearSystemSeconds: Number(value) })
+                        {(() => {
+                          const clearValue = config.picker?.clipboardClearSystemSeconds ?? 30
+                          const clearOptions = [
+                            { value: 0, label: t('settings.picker.clipboardClearOff') },
+                            {
+                              value: 15,
+                              label: t('settings.picker.clipboardClearSeconds', { seconds: 15 }),
+                            },
+                            {
+                              value: 30,
+                              label: t('settings.picker.clipboardClearSeconds', { seconds: 30 }),
+                            },
+                            {
+                              value: 60,
+                              label: t('settings.picker.clipboardClearSeconds', { seconds: 60 }),
+                            },
+                            {
+                              value: 120,
+                              label: t('settings.picker.clipboardClearSeconds', { seconds: 120 }),
+                            },
+                          ]
+                          if (!clearOptions.some((opt) => opt.value === clearValue)) {
+                            clearOptions.push({
+                              value: clearValue,
+                              label: t('settings.picker.clipboardClearSeconds', {
+                                seconds: clearValue,
+                              }),
+                            })
                           }
-                        >
-                          <SelectTrigger
-                            id="pickerClipboardClearSeconds"
-                            className="no-drag w-full sm:w-64"
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {[
-                              { value: '0', label: t('settings.picker.clipboardClearOff') },
-                              {
-                                value: '15',
-                                label: t('settings.picker.clipboardClearSeconds', { seconds: 15 }),
-                              },
-                              {
-                                value: '30',
-                                label: t('settings.picker.clipboardClearSeconds', { seconds: 30 }),
-                              },
-                              {
-                                value: '60',
-                                label: t('settings.picker.clipboardClearSeconds', { seconds: 60 }),
-                              },
-                              {
-                                value: '120',
-                                label: t('settings.picker.clipboardClearSeconds', { seconds: 120 }),
-                              },
-                            ].map((option) => (
-                              <SelectItem key={option.value} value={option.value}>
-                                {option.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                          return (
+                            <Select
+                              value={String(clearValue)}
+                              onValueChange={(value) =>
+                                handlePickerChange({ clipboardClearSystemSeconds: Number(value) })
+                              }
+                            >
+                              <SelectTrigger
+                                id="pickerClipboardClearSeconds"
+                                className="no-drag w-full sm:w-64"
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {clearOptions.map((option) => (
+                                  <SelectItem key={option.value} value={String(option.value)}>
+                                    {option.label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )
+                        })()}
                         <p className="text-xs text-muted-foreground">
                           {t('settings.picker.clipboardClearSystemSecondsHelp')}
                         </p>
@@ -2922,9 +2963,20 @@ export default function SettingsPage() {
                     <Textarea
                       id="userSnippets"
                       className="no-drag min-h-[96px]"
+                      disabled={isConfigLoading}
                       placeholder={t('settings.picker.userSnippetsPlaceholder')}
                       value={userSnippetsDraft}
-                      onChange={(event) => handleUserSnippetsChange(event.target.value)}
+                      onChange={(event) =>
+                        handleUserSnippetsChange(
+                          event.target.value,
+                          !(
+                            event.nativeEvent instanceof InputEvent && event.nativeEvent.isComposing
+                          ),
+                        )
+                      }
+                      onCompositionEnd={(event) =>
+                        handleUserSnippetsChange(event.currentTarget.value, true)
+                      }
                     />
                     <p className="text-xs text-muted-foreground">
                       {t('settings.picker.userSnippetsHelp')}

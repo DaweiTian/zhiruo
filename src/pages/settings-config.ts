@@ -255,38 +255,64 @@ export function normalizeInjectConfig(raw?: Partial<InjectConfig>): InjectConfig
 
 export const MAX_CLIPBOARD_KEYWORD_LENGTH = 64
 
+function stripControlChars(value: string): string {
+  let out = ''
+  for (const ch of value) {
+    const code = ch.charCodeAt(0)
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue
+    out += ch
+  }
+  return out
+}
+
+/** 与 Rust `config::normalize_clipboard_custom_keywords` 同口径：剥控制字符、trim、按小写去重，上限 100 条 × 64 字符。 */
+export function normalizeClipboardCustomKeywords(raw?: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seenLower = new Set<string>()
+  const result: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const cleaned = stripControlChars(item).trim()
+    if (!cleaned || cleaned.length > MAX_CLIPBOARD_KEYWORD_LENGTH) continue
+    const lower = cleaned.toLowerCase()
+    if (seenLower.has(lower)) continue
+    seenLower.add(lower)
+    result.push(cleaned)
+    if (result.length >= 100) break
+  }
+  return result
+}
+
 export function normalizeClipboardClearSystemSeconds(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw)) {
     return 30
   }
-  const rounded = Math.round(raw)
-  if (rounded === 0) {
+  if (raw === 0) {
     return 0
   }
-  if (rounded >= 5 && rounded <= 300) {
-    return rounded
+  if (raw >= 5 && raw <= 300) {
+    return raw
   }
   return 30
 }
 
 export function normalizeClipboardTtlMinutes(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw)) {
     return 0
   }
-  const rounded = Math.round(raw)
-  if (rounded === 0) {
+  if (raw === 0) {
     return 0
   }
-  if (rounded >= 1 && rounded <= 10080) {
-    return rounded
+  if (raw >= 1 && raw <= 10080) {
+    return raw
   }
   return 0
 }
 
 /**
  * 快速插入面板配置归一：非法落点退回默认，条数上限夹取 5–100，
- * 敏感词清洗与 `llmRefine.userGlossary` 同一纪律（trim / 去重 / 100 条 × 64 字符），
- * 系统剪贴板清空秒数与历史过期分钟数按 Rust 同口径校验，
+ * 敏感词清洗与 Rust 同口径（剥控制字符 / trim / 按小写去重 / 100 条 × 64 字符），
+ * 系统剪贴板清空秒数与历史过期分钟数按 Rust 同口径校验（整数），
  * 面板宽度夹取 240–720（默认 320，与 Rust `clamp_panel_width` 同口径），
  * 常用词清洗与 `llmRefine.userGlossary` 同一纪律（trim / 去重 / 100 条），
  * 单条上限 256（`MAX_SNIPPET_LENGTH`）。0.10.x 的 `hubButton` 由 Rust 侧
@@ -310,10 +336,7 @@ export function normalizePickerConfig(raw?: Partial<PickerConfig>): PickerConfig
     clipboardEnabled: raw?.clipboardEnabled ?? true,
     clipboardLimit: limit,
     clipboardFilterSensitive: raw?.clipboardFilterSensitive ?? true,
-    clipboardCustomKeywords: normalizeUserGlossary(
-      raw?.clipboardCustomKeywords,
-      MAX_CLIPBOARD_KEYWORD_LENGTH,
-    ),
+    clipboardCustomKeywords: normalizeClipboardCustomKeywords(raw?.clipboardCustomKeywords),
     clipboardClearSystemSeconds: normalizeClipboardClearSystemSeconds(
       raw?.clipboardClearSystemSeconds,
     ),

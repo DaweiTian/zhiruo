@@ -1695,6 +1695,7 @@ pub fn set_config(
     crate::clipboard::set_enabled(merged.picker.clipboard_enabled);
     crate::clipboard::set_limit(merged.picker.clipboard_limit);
     crate::clipboard::apply_privacy_policy(
+        merged.picker.clipboard_enabled,
         merged.picker.clipboard_filter_sensitive,
         &merged.picker.clipboard_custom_keywords,
         merged.picker.clipboard_clear_system_seconds,

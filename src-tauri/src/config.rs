@@ -302,6 +302,7 @@ where
         return Ok(Vec::new());
     };
     let mut terms: Vec<String> = Vec::new();
+    let mut seen_lower: std::collections::HashSet<String> = std::collections::HashSet::new();
     for item in items {
         let Some(s) = item.as_str() else {
             continue;
@@ -311,7 +312,7 @@ where
         if trimmed.is_empty() || trimmed.chars().count() > 64 {
             continue;
         }
-        if !terms.iter().any(|t| t == trimmed) {
+        if seen_lower.insert(trimmed.to_lowercase()) {
             terms.push(trimmed.to_string());
             if terms.len() >= 100 {
                 break;
@@ -1274,8 +1275,7 @@ pub fn normalize_clipboard_ttl_minutes(raw: &serde_json::Value) -> Option<u32> {
 }
 
 /// invoke 边界校验剪贴板自定义敏感词（`picker.clipboardCustomKeywords`）：
-/// 与 [`normalize_user_glossary`] 同一纪律（上限 100 条 × 64 字符，剥除控制字符、
-/// 清洗空串与重复）。
+/// 剥除控制字符、trim、按小写去重（匹配时不区分大小写），上限 100 条 × 64 字符。
 pub fn normalize_clipboard_custom_keywords(
     raw: Option<&serde_json::Value>,
 ) -> Result<Vec<String>, String> {
@@ -1286,6 +1286,7 @@ pub fn normalize_clipboard_custom_keywords(
         .as_array()
         .ok_or_else(|| "picker.clipboardCustomKeywords must be an array of strings".to_string())?;
     let mut terms: Vec<String> = Vec::new();
+    let mut seen_lower: std::collections::HashSet<String> = std::collections::HashSet::new();
     for item in items {
         let s = item
             .as_str()
@@ -1300,7 +1301,7 @@ pub fn normalize_clipboard_custom_keywords(
                 "picker.clipboardCustomKeywords entries must be at most 64 characters".into(),
             );
         }
-        if !terms.iter().any(|t| t == trimmed) {
+        if seen_lower.insert(trimmed.to_lowercase()) {
             terms.push(trimmed.to_string());
         }
     }
@@ -2500,7 +2501,7 @@ mod tests {
         let ok = parse(
             r#"{
                 "clipboardFilterSensitive": false,
-                "clipboardCustomKeywords": [" 密码 ", "Token", "密码", "", 42],
+                "clipboardCustomKeywords": [" 密码 ", "TOKEN", "token", "", 42],
                 "clipboardClearSystemSeconds": 15,
                 "clipboardTtlMinutes": 60
             }"#,
@@ -2508,7 +2509,7 @@ mod tests {
         assert!(!ok.clipboard_filter_sensitive);
         assert_eq!(
             ok.clipboard_custom_keywords,
-            vec!["密码".to_string(), "Token".to_string()]
+            vec!["密码".to_string(), "TOKEN".to_string()]
         );
         assert_eq!(ok.clipboard_clear_system_seconds, 15);
         assert_eq!(ok.clipboard_ttl_minutes, 60);

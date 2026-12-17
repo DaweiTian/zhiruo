@@ -603,12 +603,12 @@ describe('picker clipboard privacy normalization', () => {
 
     const custom = normalizePickerConfig({
       clipboardFilterSensitive: false,
-      clipboardCustomKeywords: [' 密码 ', '密码', '', 'a'.repeat(65), 'token'],
+      clipboardCustomKeywords: [' 密码 ', 'TOKEN', 'token', 'a\u0000b', '', 'c'.repeat(65)],
       clipboardClearSystemSeconds: 15,
       clipboardTtlMinutes: 60,
     })
     expect(custom.clipboardFilterSensitive).toBe(false)
-    expect(custom.clipboardCustomKeywords).toEqual(['密码', 'token'])
+    expect(custom.clipboardCustomKeywords).toEqual(['密码', 'TOKEN', 'ab'])
     expect(custom.clipboardClearSystemSeconds).toBe(15)
     expect(custom.clipboardTtlMinutes).toBe(60)
 
@@ -619,11 +619,30 @@ describe('picker clipboard privacy normalization', () => {
     expect(off.clipboardClearSystemSeconds).toBe(0)
     expect(off.clipboardTtlMinutes).toBe(0)
 
+    const boundaries = normalizePickerConfig({
+      clipboardClearSystemSeconds: 5,
+      clipboardTtlMinutes: 10080,
+    })
+    expect(boundaries.clipboardClearSystemSeconds).toBe(5)
+    expect(boundaries.clipboardTtlMinutes).toBe(10080)
+
     const invalid = normalizePickerConfig({
-      clipboardClearSystemSeconds: 3,
-      clipboardTtlMinutes: 99999,
+      clipboardClearSystemSeconds: 15.5,
+      clipboardTtlMinutes: 10081,
     })
     expect(invalid.clipboardClearSystemSeconds).toBe(30)
     expect(invalid.clipboardTtlMinutes).toBe(0)
+
+    const nonFinite = normalizePickerConfig({
+      clipboardClearSystemSeconds: Number.NaN,
+      clipboardTtlMinutes: Number.POSITIVE_INFINITY,
+    })
+    expect(nonFinite.clipboardClearSystemSeconds).toBe(30)
+    expect(nonFinite.clipboardTtlMinutes).toBe(0)
+
+    const manyKeywords = Array.from({ length: 120 }, (_, i) => `kw-${i}`)
+    expect(
+      normalizePickerConfig({ clipboardCustomKeywords: manyKeywords }).clipboardCustomKeywords,
+    ).toHaveLength(100)
   })
 })

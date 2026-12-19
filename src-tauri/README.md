@@ -490,11 +490,12 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   ready / empty → processing → done / result / error；**每条载荷统一带 `dockEdge`
   与 `ringCenter`**，动作中段丢几何会让贴边圆环闪回全环）、动作执行复用
   `translate::run_with_text`（与翻译快捷键共用 `BusyGuard` 互斥；翻译可带
-  `target_language` 覆盖，来自渲染层语言选择器）。**翻译预览确认（0.23.9）**：
+  `target_language` 覆盖，来自渲染层语言选择器）。**翻译预览确认（0.24.0）**：
   Hub 翻译不再直接粘贴到目标应用，改走 `translate::translate_text_only`（不碰
-  剪贴板与选区）暂存 `(gen, original, translated)` 并放大窗口展示结果卡片，
-  由用户点击「复制」或「插入」（`confirm_hub_translate_insert`，按代际单次消费、
-  失败可重试）后再决定是否注入；润色改写与翻译快捷键仍保持直接替换。解释类
+  剪贴板与选区）经 `commit_translate_result_if` 原子暂存 `(gen, original, translated)`
+  并放大窗口展示结果卡片，由用户点击「复制」或「插入」（`confirm_hub_translate_insert`，
+  按代际单次消费、失败恢复暂存以支持重试；若仅写入剪贴板则通过 `copiedOnly` 提示手动粘贴）
+  后再决定是否注入；润色改写与翻译快捷键仍保持直接替换。解释类
   结果文案长：出结果前
   `set_card_mode` 把窗口放大到 `HUB_CARD_WINDOW_SIZE`（420，下次打开复位 260），
   结果卡片撑满视口而非旧 150px 截断。锚点二选一（`HubAnchor`）：胶囊中心跟随吸附边

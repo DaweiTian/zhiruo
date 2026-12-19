@@ -575,6 +575,7 @@
     "processing": "处理中…",
     "done": "已替换",
     "doneInserted": "已插入",
+    "copiedOnlyDone": "已复制到剪贴板，可手动粘贴",
     "explainTitle": "解释说明",
     "copy": "复制",
     "copied": "已复制",

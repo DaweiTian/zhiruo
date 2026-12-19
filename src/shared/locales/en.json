@@ -575,6 +575,7 @@
     "processing": "Working…",
     "done": "Replaced",
     "doneInserted": "Inserted",
+    "copiedOnlyDone": "Copied to clipboard — paste manually",
     "explainTitle": "Explanation",
     "copy": "Copy",
     "copied": "Copied",

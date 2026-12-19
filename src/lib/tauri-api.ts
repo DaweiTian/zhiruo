@@ -68,8 +68,10 @@ export interface HubUpdatePayload {
   action?: string
   /** 会话代际（Rust `open_gen`）：翻译结果卡片确认「插入」时带回给 Rust 校验。 */
   gen?: number
-  /** 翻译确认插入成功（done 携带）：居中展示「已插入」提示，不闪圆环。 */
+  /** 翻译确认插入完成（done 携带）：居中展示结果提示，不闪圆环。 */
   confirmed?: boolean
+  /** 仅写入剪贴板未直接粘贴（done 携带，如 `inject.mode = "clipboard"`）：提示手动粘贴。 */
+  copiedOnly?: boolean
   /** 胶囊贴边；`null` / 缺省 = 自由悬浮（完整圆环）。 */
   dockEdge?: OverlayEdge | null
   /**

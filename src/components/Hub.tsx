@@ -50,6 +50,7 @@ interface HubState {
   action: string
   gen: number
   confirmed: boolean
+  copiedOnly: boolean
   dockEdge: HubDockEdge | null
   /** 环心相对窗口左上角的偏移（CSS px）；见 `HubUpdatePayload.ringCenter`。 */
   ringCenter: { x: number; y: number }
@@ -79,6 +80,7 @@ function readPayload(payload: HubUpdatePayload): HubState {
     action: typeof payload.action === 'string' ? payload.action : '',
     gen: typeof payload.gen === 'number' && Number.isFinite(payload.gen) ? payload.gen : 0,
     confirmed: payload.confirmed === true,
+    copiedOnly: payload.copiedOnly === true,
     dockEdge: toDockEdge(payload.dockEdge),
     ringCenter: toRingCenter(payload.ringCenter),
     preview: payload.preview ?? '',
@@ -207,6 +209,7 @@ export function Hub() {
     action: '',
     gen: 0,
     confirmed: false,
+    copiedOnly: false,
     dockEdge: null,
     ringCenter: { x: HUB_RING_CENTER, y: HUB_RING_CENTER },
     preview: '',
@@ -217,6 +220,8 @@ export function Hub() {
   const [copied, setCopied] = useState(false)
   const [inserting, setInserting] = useState(false)
   const copiedResetTimerRef = useRef(0)
+  const latestGenRef = useRef(0)
+  const insertingRef = useRef(false)
   /** 翻译目标语言选择器（本窗本地态）：点「翻译」扇区先选语言，再执行。 */
   const [pickingLanguage, setPickingLanguage] = useState(false)
   /** 设置里的当前目标语言：选择器里高亮，方便一眼找到默认项。 */
@@ -230,10 +235,15 @@ export function Hub() {
     window.addEventListener('contextmenu', preventContextMenu)
     const unsub = window.electronAPI.onHubUpdate((payload) => {
       const next = readPayload(payload)
+      const nextGen = next.gen
+      if (nextGen > 0 && nextGen < latestGenRef.current) return
+      const prevGen = latestGenRef.current
+      if (nextGen > latestGenRef.current) latestGenRef.current = nextGen
       setState(next)
       // 离开 ready（处理中 / 结果 / 轻提醒）即收起语言选择器，不残留到下一轮。
       if (next.status !== 'ready') setPickingLanguage(false)
-      if (next.status !== 'result') {
+      if (next.status !== 'result' || (nextGen > 0 && nextGen !== prevGen)) {
+        insertingRef.current = false
         setInserting(false)
         setCopied(false)
         window.clearTimeout(copiedResetTimerRef.current)
@@ -296,15 +306,18 @@ export function Hub() {
 
   const copyResult = (event: ReactMouseEvent) => {
     event.stopPropagation()
-    if (!state.result) return
+    if (!state.result || insertingRef.current) return
+    const targetGen = state.gen || latestGenRef.current
     void window.electronAPI
       .copyText(state.result)
       .then(() => {
+        if (latestGenRef.current !== targetGen) return
         setCopied(true)
         window.clearTimeout(copiedResetTimerRef.current)
         copiedResetTimerRef.current = window.setTimeout(() => setCopied(false), 1200)
       })
       .catch(() => {
+        if (latestGenRef.current !== targetGen) return
         console.warn('[Renderer] Hub copy failed')
         toast.error(t('hub.copyFailed'))
       })
@@ -312,15 +325,22 @@ export function Hub() {
 
   const insertResult = (event: ReactMouseEvent) => {
     event.stopPropagation()
-    if (!isTranslateResult || !state.gen || inserting) return
+    if (!isTranslateResult || !state.gen || insertingRef.current) return
+    const targetGen = state.gen
+    insertingRef.current = true
     setInserting(true)
     void window.electronAPI
-      .confirmHubTranslateInsert(state.gen)
+      .confirmHubTranslateInsert(targetGen)
       .catch(() => {
-        toast.error(t('hub.insertFailed'))
+        if (latestGenRef.current === targetGen) {
+          toast.error(t('hub.insertFailed'))
+        }
       })
       .finally(() => {
-        setInserting(false)
+        if (latestGenRef.current === targetGen) {
+          insertingRef.current = false
+          setInserting(false)
+        }
       })
   }
 
@@ -334,7 +354,10 @@ export function Hub() {
       case 'processing':
         return t('hub.processing')
       case 'done':
-        return isConfirmedDone ? t('hub.doneInserted') : t('hub.done')
+        if (isConfirmedDone) {
+          return state.copiedOnly ? t('hub.copiedOnlyDone') : t('hub.doneInserted')
+        }
+        return t('hub.done')
       case 'error':
         return state.message || t('hub.error')
       default:
@@ -505,7 +528,7 @@ export function Hub() {
           </div>
           <div
             className={cn(
-              'mt-2 flex-1 overflow-y-auto break-words text-[12px] leading-relaxed text-foreground/85',
+              'mt-2 flex-1 select-text overflow-y-auto break-words text-[12px] leading-relaxed text-foreground/85',
               isTranslateResult && 'whitespace-pre-wrap',
             )}
           >
@@ -520,7 +543,8 @@ export function Hub() {
           <div className="mt-3 flex shrink-0 justify-end gap-2">
             <button
               type="button"
-              className="rounded-full px-3 py-1 text-[11px] text-foreground/80 ring-1 ring-border transition-colors hover:bg-accent hover:text-foreground"
+              disabled={inserting}
+              className="rounded-full px-3 py-1 text-[11px] text-foreground/80 ring-1 ring-border transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
               onClick={copyResult}
             >
               {copied ? t('hub.copied') : t('hub.copy')}

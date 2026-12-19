@@ -25,6 +25,12 @@ export const PICKER_ITEM_MAX_HEIGHT_PX = PICKER_ITEM_MAX_HEIGHT_CM * PICKER_CM_T
  */
 export const PICKER_TEXT_COLLAPSED_MAX_HEIGHT_PX = 96
 
+/**
+ * 展开态下正文高度超过该阈值时，底部「收起」按钮大概率已被挤出 380px 弹窗可视区，
+ * 此时在条目右上角同步提供小巧的「收起」按钮，避免用户在视野内找不到收起入口。
+ */
+export const PICKER_EXPANDED_TALL_THRESHOLD_PX = 220
+
 /** 亚像素舍入容差：刚好贴合上限时不误判为溢出。 */
 export const PICKER_OVERFLOW_EPSILON_PX = 1
 
@@ -38,6 +44,14 @@ export function isTextOverflowing(
     return false
   }
   return naturalHeightPx > maxHeightPx + epsilonPx
+}
+
+/** 判断展开后的正文高度是否已经长到需要右上角辅助「收起」按钮。 */
+export function isExpandedTall(
+  naturalHeightPx: number,
+  thresholdPx: number = PICKER_EXPANDED_TALL_THRESHOLD_PX,
+): boolean {
+  return isTextOverflowing(naturalHeightPx, thresholdPx, 0)
 }
 
 /** 切换条目展开态：再次点击已展开条目则折叠，点击其他条目则展开目标条目。 */
@@ -55,4 +69,43 @@ export function collapseOnWheel(
     return null
   }
   return currentKey
+}
+
+type ViewportListener = () => void
+
+const viewportListeners = new Set<ViewportListener>()
+let detachViewportListeners: (() => void) | null = null
+
+function notifyViewportListeners() {
+  for (const listener of viewportListeners) {
+    listener()
+  }
+}
+
+/**
+ * 共享单一 `window resize` + `document visibilitychange` 监听源：
+ * 面板有多条历史时避免给每条 ItemRow 重复挂全局监听器，同时兜底隐藏预建窗
+ * `show()` 前后尺寸未变或未触发单条 ResizeObserver 的重测场景。
+ */
+export function subscribePickerViewport(listener: ViewportListener): () => void {
+  viewportListeners.add(listener)
+  if (!detachViewportListeners && typeof window !== 'undefined') {
+    window.addEventListener('resize', notifyViewportListeners)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', notifyViewportListeners)
+    }
+    detachViewportListeners = () => {
+      window.removeEventListener('resize', notifyViewportListeners)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', notifyViewportListeners)
+      }
+    }
+  }
+  return () => {
+    viewportListeners.delete(listener)
+    if (viewportListeners.size === 0 && detachViewportListeners) {
+      detachViewportListeners()
+      detachViewportListeners = null
+    }
+  }
 }

@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.23.3](https://github.com/DaweiTian/zhiruo/compare/v0.23.0...v0.23.3) (2026-12-19)
+
+快速剪贴板面板长内容体验优化批次：单条 3.5cm 自动折叠与渐隐省略、展开/收起与滚轮自动收起。
+
+### Features
+
+- **picker:** 快速插入面板长条目自动折叠——文本条目最高固定 3.5cm（正文区 `6rem` + 底部柔和渐隐省略），超出后自动折叠，避免大段复制撑爆弹窗导致滚动高亮跳动；底栏右侧提供小巧「展开 / 收起」按钮，展开过长内容时右上角同步提供辅助收起入口；点击条目主体在折叠/展开态均照常插入；展开后未插入也未收起时滚动鼠标滚轮自动折叠；重开面板 / 切页签 / 搜索变更 / 方向键导航 / 固定删除时自动复位折叠态 ([07b9657](https://github.com/DaweiTian/zhiruo/commit/07b9657))
+
+### Bug Fixes
+
+- **picker:** 补齐预建隐藏面板显隐切换（`visibilitychange`）与字体就绪后的溢出补测，并将多条目的视口重测收敛到单一共享监听器，消除长条目漏判与冗余事件绑定
+
 ### [0.23.0](https://github.com/DaweiTian/zhiruo/compare/v0.22.5...v0.23.0) (2026-12-17)
 
 剪贴板隐私防护批次：敏感内容入口过滤不落盘、敏感项延时自动清空系统剪贴板、普通历史自动过期。

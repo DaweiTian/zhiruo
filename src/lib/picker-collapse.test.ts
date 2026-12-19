@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   collapseOnWheel,
+  isExpandedTall,
   isTextOverflowing,
   PICKER_ITEM_MAX_HEIGHT_CM,
   PICKER_ITEM_MAX_HEIGHT_PX,
@@ -39,6 +40,20 @@ describe('isTextOverflowing', () => {
     expect(isTextOverflowing(PICKER_TEXT_COLLAPSED_MAX_HEIGHT_PX + 1.5)).toBe(true)
     expect(isTextOverflowing(180)).toBe(true)
     expect(isTextOverflowing(900)).toBe(true)
+  })
+})
+
+describe('isExpandedTall', () => {
+  it('returns false when expanded entry fits comfortably in view', () => {
+    expect(isExpandedTall(0)).toBe(false)
+    expect(isExpandedTall(96)).toBe(false)
+    expect(isExpandedTall(220)).toBe(false)
+  })
+
+  it('returns true when expanded entry pushes bottom collapse button out of view', () => {
+    expect(isExpandedTall(221)).toBe(true)
+    expect(isExpandedTall(600)).toBe(true)
+    expect(isExpandedTall(Number.NaN)).toBe(false)
   })
 })
 

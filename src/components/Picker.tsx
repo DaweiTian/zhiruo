@@ -56,7 +56,13 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { collapseOnWheel, isTextOverflowing, toggleExpandedKey } from '@/lib/picker-collapse'
+import {
+  collapseOnWheel,
+  isExpandedTall,
+  isTextOverflowing,
+  subscribePickerViewport,
+  toggleExpandedKey,
+} from '@/lib/picker-collapse'
 import { MAX_SNIPPET_LENGTH } from '@/shared/llm-config'
 import type { PickerClipboardEntry, PickerUpdatePayload } from '@/lib/tauri-api'
 
@@ -429,6 +435,7 @@ export function Picker() {
         toast.error(t('picker.pinFull'))
         return
       }
+      setExpandedKey((current) => (current === item.key ? null : current))
       void window.electronAPI
         .pinClipboardEntry(item.text, item.entryKey)
         .then(() => toast.success(t('picker.pinned')))
@@ -442,6 +449,7 @@ export function Picker() {
   const remove = useCallback(
     (item: FlatItem | undefined) => {
       if (!item) return
+      setExpandedKey((current) => (current === item.key ? null : current))
       const call =
         item.kind === 'clipboard'
           ? window.electronAPI.deleteClipboardEntry(item.entryKey)
@@ -669,13 +677,15 @@ export function Picker() {
             </div>
           </div>
         )}
-        {/* 内容区：key = 页签；滑入 + 条目错峰仅在手动切页签（data-anim）时播。 */}
+        {/* 内容区：key = 页签；滑入 + 条目错峰仅在手动切页签（data-anim）时播。
+            `picker-scroll` 极细滚动条（8px 稳定 gutter + 2px pr == 左侧 10px pl-2.5）
+            让剪贴板与常用词切换时内容区宽度 0 跳变，且条目左右边缘与顶部页签栏严格齐平。 */}
         <div
           key={activeTab}
           ref={listRef}
           data-dir={tabDir}
           data-anim={tabAnim ? 'on' : 'off'}
-          className="picker-tab-in flex-1 overflow-y-auto px-2 py-1.5"
+          className="picker-tab-in picker-scroll flex-1 overflow-y-auto py-1.5 pl-2.5 pr-0.5"
         >
           {visibleItems.length === 0 ? (
             <EmptyState
@@ -800,6 +810,7 @@ function ItemRow({
   const canCollapse = !item.isImage
   const textRef = useRef<HTMLSpanElement>(null)
   const [overflowing, setOverflowing] = useState(false)
+  const [expandedTall, setExpandedTall] = useState(false)
 
   // 正文溢出检测：挂载 / 文本变更 / 面板宽度或字体变化时测量自然渲染高度。
   // 异步放进 rAF（不在 effect 同步体内 setState，也不在 ResizeObserver 同步回调里写布局），
@@ -809,13 +820,18 @@ function ItemRow({
     const el = textRef.current
     if (!el) return
 
+    let active = true
     let frameId: number | null = null
     const scheduleMeasure = () => {
+      if (!active) return
       if (frameId !== null) cancelAnimationFrame(frameId)
       frameId = requestAnimationFrame(() => {
         frameId = null
-        const nextOverflowing = isTextOverflowing(el.scrollHeight)
+        if (!active) return
+        const height = el.scrollHeight
+        const nextOverflowing = isTextOverflowing(height)
         setOverflowing((prev) => (prev === nextOverflowing ? prev : nextOverflowing))
+        setExpandedTall(isExpandedTall(height))
         if (!nextOverflowing) {
           onOverflowChange(item.key, false)
         }
@@ -824,20 +840,27 @@ function ItemRow({
 
     scheduleMeasure()
 
-    window.addEventListener('resize', scheduleMeasure)
+    const unsubscribeViewport = subscribePickerViewport(scheduleMeasure)
     const observer =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null
     observer?.observe(el)
 
+    // 冷启动字体尚未就绪时首次测量可能偏小，字体就绪后补测一次。
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(scheduleMeasure)
+    }
+
     return () => {
+      active = false
       if (frameId !== null) cancelAnimationFrame(frameId)
-      window.removeEventListener('resize', scheduleMeasure)
+      unsubscribeViewport()
       observer?.disconnect()
     }
   }, [canCollapse, item.key, item.text, onOverflowChange])
 
   const collapsed = canCollapse && overflowing && !expanded
   const showFooterExpand = canCollapse && overflowing
+  const showTopCollapse = expanded && expandedTall
   const showStandaloneFooter = canCollapse && (showTime || showFooterExpand)
 
   return (
@@ -927,6 +950,24 @@ function ItemRow({
             )}
           </span>
         </button>
+        {/* 展开后正文过长时，底部「收起」按钮被挤出 380px 可视区，在右上角补一枚辅助收起入口。 */}
+        {showTopCollapse && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-expanded={true}
+            aria-label={t('picker.collapse')}
+            title={t('picker.collapse')}
+            className="mt-1.5 inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground transition-colors duration-150 hover:bg-accent/70 hover:text-foreground"
+            onClick={(event) => {
+              event.stopPropagation()
+              onToggleExpand(item.key)
+            }}
+          >
+            <span>{t('picker.collapse')}</span>
+            <ChevronUp className="h-3 w-3" />
+          </button>
+        )}
         {/* 动作按钮纵向排列（0.12 用户拍板）：两枚小图标上下叠，少挤正文宽度。
             hover / 选中时淡入——常显太抢正文。剪贴板条目 = 固定（上）+ 删除（下）；
             常用词条目 = 取消固定。图片条目不能变文本常用词，只留删除。 */}

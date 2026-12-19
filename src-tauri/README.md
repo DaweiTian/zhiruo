@@ -453,7 +453,7 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   `capsule-nudge`（徽章轻闪，无状态载荷）→ overlay + session，`transcription` /
   `error` → main，`inject-fallback` / `capsule-hint`（任意文案软提示：缺 Key、
   热键回退）→ overlay，`hint`（引导性提示 toast，如「请在其他应用中按住说话」）
-  → main，`picker-update` → picker，`hub-update` → hub，录音器控制 /
+  → main，`picker-update` / `picker-closing` → picker，`hub-update` → hub，录音器控制 /
   `config-updated` → background；`app-language-changed` 保持广播（各窗换语言，
   载荷 `{setting, resolved}`，Rust 侧语言快照形状见 `get_app_language`）。
 - `src/translate.rs` - **选区动作编排**（翻译快捷键与选区 hub 共用；历史蓝本为原

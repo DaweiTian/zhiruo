@@ -398,7 +398,8 @@ fn strip_native_frame<R: tauri::Runtime>(window: &WebviewWindow<R>) {
 fn clear_dwm_window_backdrop<R: tauri::Runtime>(window: &WebviewWindow<R>) {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMSBT_NONE, DWMWA_NCRENDERING_POLICY,
-        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TRANSITIONS_FORCEDISABLED,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     };
 
     let Ok(hwnd) = window.hwnd() else {
@@ -453,6 +454,20 @@ fn clear_dwm_window_backdrop<R: tauri::Runtime>(window: &WebviewWindow<R>) {
         );
         if hr < 0 {
             log::warn!("DWMWA_SYSTEMBACKDROP_TYPE not applied (HRESULT {hr:#010x})");
+        }
+
+        // Disable DWM's native show/hide window transition so the picker does
+        // not stack Windows' abrupt popup pop on top of our own CSS/WAAPI
+        // fade-in / fade-out transitions.
+        let disable_transitions: u32 = 1;
+        let hr = DwmSetWindowAttribute(
+            hwnd_ptr,
+            DWMWA_TRANSITIONS_FORCEDISABLED as _,
+            &disable_transitions as *const _ as *const _,
+            attr_size,
+        );
+        if hr < 0 {
+            log::warn!("DWMWA_TRANSITIONS_FORCEDISABLED not applied (HRESULT {hr:#010x})");
         }
     }
 }

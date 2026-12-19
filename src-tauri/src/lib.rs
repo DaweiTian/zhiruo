@@ -298,6 +298,7 @@ pub fn run() {
             commands::copy_text,
             commands::get_picker_data,
             commands::close_picker_panel,
+            commands::picker_ready,
             commands::set_picker_width,
             commands::picker_insert,
             commands::picker_insert_image,

@@ -339,6 +339,8 @@ export const tauriApi = {
   // 一份 `getPickerData` 兜底。
   getPickerData: () => invoke<PickerUpdatePayload>('get_picker_data'),
   closePickerPanel: () => invoke('close_picker_panel'),
+  /** 通知宿主新代际面板数据已渲染并测量完成，可立即展示窗口并开始柔和淡入。 */
+  pickerReady: (gen: number) => invoke('picker_ready', { gen }),
   pickerInsert: (text: string) => invoke('picker_insert', { text }),
   // 图片条目插入：写回剪贴板 + 平台粘贴键（键 = `PickerClipboardEntry.image`）。
   pickerInsertImage: (key: string) => invoke('picker_insert_image', { key }),
@@ -348,6 +350,10 @@ export const tauriApi = {
     invoke<number>('set_picker_width', { width, persist }),
   onPickerUpdate: (cb: (payload: PickerUpdatePayload) => void): Unsub =>
     listenAsync('picker-update', cb),
+  onPickerClosing: (cb: (gen: number) => void): Unsub =>
+    listenAsync<{ gen?: number }>('picker-closing', (payload) => {
+      if (typeof payload?.gen === 'number') cb(payload.gen)
+    }),
   getSnippetCandidates: () => invoke<string[]>('get_snippet_candidates'),
   confirmSnippetCandidate: (text: string) =>
     invoke<string[]>('confirm_snippet_candidate', { text }),

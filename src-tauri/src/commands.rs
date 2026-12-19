@@ -2551,6 +2551,14 @@ pub fn close_picker_panel(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 渲染层已完成新代际面板数据渲染与布局测量：通知等待中的 `open_picker` 立即
+/// `show()`，并短等 `show()` 完成后返回，确保前端入场淡入严格从窗口可见起播。
+#[tauri::command]
+pub fn picker_ready(gen: u64) -> Result<(), String> {
+    crate::picker::ack_ready(gen);
+    Ok(())
+}
+
 /// 拖拽面板右缘把手调宽（逻辑 px）。命令总是作用于 `picker` 窗口本身，
 /// 与 [`set_overlay_size`] 同一纪律——误路由的调用改不到别的窗口。
 /// 宽度在 [`crate::picker::resize_picker_width`] 夹取（240–720 且不顶出

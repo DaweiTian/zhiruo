@@ -182,6 +182,10 @@ export function Picker() {
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
+  // 入场 / 离场 WAAPI 动画句柄与最新打开代际（用于瞬时打断时从当前不透明度平滑接续）。
+  const enterAnimRef = useRef<Animation | null>(null)
+  const exitAnimRef = useRef<Animation | null>(null)
+  const latestGenRef = useRef(0)
   // 最近一次已处理的打开代际：在事件回调里对比出「面板重新打开」，顺手清掉
   // 上次的搜索（同代内的删除 / 固定更新不重置；放事件回调而不是 effect——
   // effect 里同步 setState 是级联渲染）。
@@ -202,6 +206,13 @@ export function Picker() {
     }
     const gen = payload.gen
     if (typeof gen === 'number') {
+      if (gen > 0 && gen !== latestGenRef.current) {
+        latestGenRef.current = gen
+        exitAnimRef.current?.cancel()
+        exitAnimRef.current = null
+        enterAnimRef.current?.cancel()
+        enterAnimRef.current = null
+      }
       setOpenGen((prev) => (prev === gen ? prev : gen))
       if (lastGenRef.current !== gen) {
         lastGenRef.current = gen
@@ -220,6 +231,29 @@ export function Picker() {
     window.addEventListener('contextmenu', preventContextMenu)
 
     const unsub = window.electronAPI.onPickerUpdate(applyPayload)
+    // 宿主收起面板时发 `picker-closing(gen)`：从当前瞬时不透明度柔和淡出至 0。
+    const unsubClosing = window.electronAPI.onPickerClosing?.((closingGen: number) => {
+      if (closingGen !== latestGenRef.current) return
+      const card = cardRef.current
+      if (!card) return
+      const rawOpacity = Number.parseFloat(getComputedStyle(card).opacity)
+      const fromOpacity = Number.isFinite(rawOpacity) ? rawOpacity : 1
+      enterAnimRef.current?.cancel()
+      enterAnimRef.current = null
+      exitAnimRef.current?.cancel()
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      const keyframes: Keyframe[] = reducedMotion
+        ? [{ opacity: fromOpacity }, { opacity: 0 }]
+        : [
+            { opacity: fromOpacity, transform: 'translateY(0)' },
+            { opacity: 0, transform: 'translateY(2px)' },
+          ]
+      exitAnimRef.current = card.animate(keyframes, {
+        duration: reducedMotion ? 90 : 110,
+        easing: 'cubic-bezier(0.4, 0, 1, 1)',
+        fill: 'forwards',
+      })
+    })
     // `picker-update` 可能先于本监听器到达（面板首开竞态）：拉一份兜底。
     // WebView2 渲染进程空闲回收后冷启动时 IPC 通道可能尚未就绪，失败重试
     // 几拍——否则面板永远空列表（「闪一下就起不来」的数据面根因）。
@@ -236,6 +270,9 @@ export function Picker() {
     fetchData(0)
     return () => {
       unsub()
+      unsubClosing?.()
+      enterAnimRef.current?.cancel()
+      exitAnimRef.current?.cancel()
       window.removeEventListener('contextmenu', preventContextMenu)
       document.documentElement.classList.remove('overlay-html')
     }
@@ -325,15 +362,40 @@ export function Picker() {
     }
   }, [])
 
-  // 打开反馈：卡片做仅 transform 的轻微弹入。绝不动 opacity——窗口 show 先于
-  // picker-update 到达，面板此刻已可见，从透明度 0 重播必闪一帧（0.17.0 教训）。
+  // 柔和入场：窗口在收到 `pickerReady(gen)` 前保持隐藏且卡片 opacity=0，
+  // 故不会像旧版「先亮完整画面再缩回弹一下」那样闪烁；待数据重置与长条目
+  // 测量落地、宿主完成 `show()` 后，以 160ms 极轻上浮 + 淡入平滑浮现。
   useEffect(() => {
     if (openGen === 0) return
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    cardRef.current?.animate(
-      [{ transform: 'translateY(5px) scale(0.985)' }, { transform: 'translateY(0) scale(1)' }],
-      { duration: 150, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
-    )
+    const targetGen = openGen
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    let cancelled = false
+
+    const playEnter = () => {
+      if (cancelled || latestGenRef.current !== targetGen || !cardRef.current) return
+      enterAnimRef.current?.cancel()
+      const keyframes: Keyframe[] = reducedMotion
+        ? [{ opacity: 0 }, { opacity: 1 }]
+        : [
+            { opacity: 0, transform: 'translateY(4px)' },
+            { opacity: 1, transform: 'translateY(0)' },
+          ]
+      enterAnimRef.current = cardRef.current.animate(keyframes, {
+        duration: reducedMotion ? 120 : 160,
+        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+        fill: 'forwards',
+      })
+    }
+
+    const frameId = requestAnimationFrame(() => {
+      const readyCall = window.electronAPI.pickerReady?.(targetGen) ?? Promise.resolve()
+      void readyCall.catch(() => {}).finally(playEnter)
+    })
+
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frameId)
+    }
   }, [openGen])
 
   const insert = useCallback(
@@ -589,9 +651,11 @@ export function Picker() {
       >
         <span className="h-8 w-px rounded-full bg-border/70" />
       </div>
-      {/* 卡片本体不随打开重挂——重挂会把入场动画重播到已可见的窗口上（闪帧）。 */}
+      {/* 卡片本体不随打开重挂——重挂会把入场动画重播到已可见的窗口上（闪帧）。
+          初始 opacity=0，待新代际数据与长条目测量就位、宿主完成 show 后再柔和淡入。 */}
       <div
         ref={cardRef}
+        style={{ opacity: 0 }}
         className="absolute inset-2 flex flex-col overflow-hidden rounded-xl bg-popover/95 text-popover-foreground shadow-xl ring-1 ring-border backdrop-blur-md"
         onClick={(event) => event.stopPropagation()}
       >
@@ -1006,9 +1070,10 @@ function ItemRow({
           </button>
         </div>
       </div>
-      {/* 底栏：左侧相对时间（剪贴板），右侧小巧展开/收起按钮（仅内容超出 3.5cm 时出现）。 */}
+      {/* 底栏：左侧相对时间（剪贴板），右侧小巧展开/收起按钮（仅内容超出 3.5cm 时出现）。
+          `min-h-[1.375rem]` 对齐有按钮时的 22px 高度，消除短/长条目切换测量时的底栏高度跳动。 */}
       {showStandaloneFooter && (
-        <div className="flex shrink-0 items-center justify-between gap-2 px-2 pb-1 pt-0.5">
+        <div className="flex min-h-[1.375rem] shrink-0 items-center justify-between gap-2 px-2 pb-1 pt-0.5">
           {showTime && item.timeLabel ? (
             <span className="text-[9px] leading-none text-muted-foreground">{item.timeLabel}</span>
           ) : (

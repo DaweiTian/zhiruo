@@ -27,7 +27,8 @@
 
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Runtime};
 
 /// 面板窗口的默认逻辑尺寸（与 `tauri.conf.json` 的 `picker` 条目一致）。
@@ -36,10 +37,149 @@ use tauri::{AppHandle, Manager, Runtime};
 pub const PICKER_WINDOW_W: f64 = 320.0;
 pub const PICKER_WINDOW_H: f64 = 380.0;
 
+/// 弹出握手超时（ms）：窗口保持隐藏等待渲染层应用完新数据并测量好长条目折叠。
+/// 正常热窗口 1~2 帧（~10-16ms）即返回；上限兜底冷启动重载 / 渲染异常仍能开窗。
+const PICKER_READY_TIMEOUT_MS: u64 = 40;
+
+/// 关闭淡出时长（ms）：通知渲染层播淡出动画后，等待该时长再真正 `hide()` 窗口。
+/// 比前端 110ms 淡出多留 15ms 余量，避免末帧被窗口隐藏截断。
+const PICKER_FADE_OUT_MS: u64 = 125;
+
+/// 渲染层 `picker_ready` 等待宿主完成 `window.show()` 的超时上限（ms）。
+const PICKER_SHOWN_WAIT_MS: u64 = 30;
+
 /// 面板是否开着（`mouse.rs` 点外收起钩子据此门禁；只读原子量）。
 /// 打开序列**开始**时就置位（`show` 之前）：建窗 / 定位期间的点外点击也要
 /// 能走到收起路径，不留「开着但点不掉」的窗口。
 static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// 渲染层与宿主之间「数据已渲染 ↔ 窗口已显示」握手状态。
+///
+/// 握手让打开时序从旧「先 show 旧画面 → 再推送新数据塌缩跳动 → 重播入场」
+/// 变为「窗口隐藏时推新数据并测量布局 → show → 从 opacity 0 柔和淡入」，
+/// 彻底消除侧键呼出面板时的闪烁与跳动。
+///
+/// 锁序纪律：仅保护本状态结构体，持锁期间**绝不**回调外部谓词或触碰 `SESSION` 锁，
+/// 避免与 [`SESSION`] 产生锁序死锁。
+#[derive(Debug, Default)]
+struct ReadyState {
+    ready_gen: u64,
+    shown_gen: u64,
+    wake_seq: u64,
+}
+
+struct ReadyGate {
+    state: Mutex<ReadyState>,
+    cv: Condvar,
+}
+
+impl ReadyGate {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(ReadyState {
+                ready_gen: 0,
+                shown_gen: 0,
+                wake_seq: 0,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn on_open_start(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.wake_seq = state.wake_seq.wrapping_add(1);
+    }
+
+    fn wake(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.wake_seq = state.wake_seq.wrapping_add(1);
+        self.cv.notify_all();
+    }
+
+    fn mark_shown(&self, gen: u64) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if gen > state.shown_gen {
+            state.shown_gen = gen;
+        }
+        self.cv.notify_all();
+    }
+
+    /// 宿主等待渲染层确认 `gen` 已就绪，或被取消 / 超时。
+    fn wait_ready_or_cancelled(
+        &self,
+        gen: u64,
+        is_cancelled: impl Fn() -> bool,
+        timeout: Duration,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if is_cancelled() {
+                return false;
+            }
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.ready_gen >= gen {
+                return true;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let seq = state.wake_seq;
+            let (next_state, wait_res) = self
+                .cv
+                .wait_timeout_while(state, remaining, |s| {
+                    s.ready_gen < gen && s.wake_seq == seq
+                })
+                .unwrap_or_else(PoisonError::into_inner);
+            if next_state.ready_gen >= gen {
+                return true;
+            }
+            if wait_res.timed_out() {
+                return false;
+            }
+        }
+    }
+
+    /// 渲染层确认 `gen` 已就绪并短等宿主完成 `show()`（若已被关闭 / 超时则立即返回）。
+    fn ack_ready_and_wait_shown(
+        &self,
+        gen: u64,
+        is_cancelled: impl Fn() -> bool,
+        timeout: Duration,
+    ) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if gen > state.ready_gen {
+                state.ready_gen = gen;
+            }
+            self.cv.notify_all();
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            if is_cancelled() {
+                return;
+            }
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.shown_gen >= gen {
+                return;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return;
+            };
+            let seq = state.wake_seq;
+            let (next_state, wait_res) = self
+                .cv
+                .wait_timeout_while(state, remaining, |s| {
+                    s.shown_gen < gen && s.wake_seq == seq
+                })
+                .unwrap_or_else(PoisonError::into_inner);
+            if next_state.shown_gen >= gen || wait_res.timed_out() {
+                return;
+            }
+        }
+    }
+}
+
+static READY_GATE: ReadyGate = ReadyGate::new();
 
 /// 面板会话状态。一把小锁罩住「开/关 + 代际 + 前台快照 + 落点」的组合变更，
 /// 锁内只动字段——不碰窗口 / 磁盘 / Win32（无锁序风险）。
@@ -128,7 +268,7 @@ pub fn toggle<R: Runtime>(app: &AppHandle<R>, button: u8, cursor: (i32, i32)) {
     open_picker(app, focus, cursor);
 }
 
-/// 弹出面板：登记会话代际 → 定位（贴指针 + 工作区夹取）→ 显示 → 下发数据。
+/// 弹出面板：登记会话代际 → 窗口隐藏态定位并推送新数据 → 等渲染层布局就绪 → 显示并交还焦点。
 /// `cursor` 是钩子记录的物理像素坐标。
 ///
 /// 只在 `mouse.rs` 的串行 worker 上调用（toggle 的 FIFO 语义靠它保证）；
@@ -164,45 +304,76 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
         .unwrap_or(PICKER_WINDOW_W);
     let (px, py) = cursor;
     let anchor = (px as f64, py as f64);
-    if place_show_picker(app, &window, width, anchor).is_err() {
+    let _ = window.set_ignore_cursor_events(false);
+    if prepare_picker_window(app, &window, width, anchor).is_err() {
+        log::warn!("picker: prepare failed; rebuilding once and retrying");
+        let Some(rebuilt) = crate::windowing::ensure_picker_window(app) else {
+            rollback_open(gen);
+            return;
+        };
+        let _ = rebuilt.set_ignore_cursor_events(false);
+        if prepare_picker_window(app, &rebuilt, width, anchor).is_err() {
+            rollback_open(gen);
+            return;
+        }
+        window = rebuilt;
+    }
+
+    // 窗口保持隐藏先发数据并短等渲染层就绪，消除「先亮旧画面 → 重排跳动 → 再淡入」的闪烁。
+    READY_GATE.on_open_start();
+    let payload = picker_payload(focus, gen);
+    crate::events::picker_update(app, &payload);
+    READY_GATE.wait_ready_or_cancelled(
+        gen,
+        || current_generation() != gen,
+        Duration::from_millis(PICKER_READY_TIMEOUT_MS),
+    );
+
+    // 等待期间已被收起（点外 / Esc / 再按侧键）：立刻退出，绝不 show。
+    if current_generation() != gen {
+        let _ = window.hide();
+        READY_GATE.mark_shown(gen);
+        return;
+    }
+
+    if window.show().is_err() {
         // 极小概率竞态：空闲销毁恰好撞上本次打开（show 落在销毁之后）。
         // 重建后整套落位再试一次，仍失败才回滚放弃。
         log::warn!("picker: show failed; rebuilding once and retrying");
         let Some(rebuilt) = crate::windowing::ensure_picker_window(app) else {
             rollback_open(gen);
+            READY_GATE.mark_shown(gen);
             return;
         };
-        if place_show_picker(app, &rebuilt, width, anchor).is_err() {
+        let _ = rebuilt.set_ignore_cursor_events(false);
+        if prepare_picker_window(app, &rebuilt, width, anchor).is_err() || rebuilt.show().is_err() {
             rollback_open(gen);
+            READY_GATE.mark_shown(gen);
             return;
         }
         // 重试成功必须换绑新句柄：旧的已销毁，后续 set_focus / 竞态复查
         // hide 拿旧句柄会静默失败（丢键盘导航、留幽灵面板）。
         window = rebuilt;
+        crate::events::picker_update(app, &payload);
     }
     // 键盘导航需要输入焦点（hub 是纯点击面板所以 non-focusable，这里相反）。
     let _ = window.set_focus();
+    READY_GATE.mark_shown(gen);
 
-    // 竞态复查：建窗 / show 期间被收起（点外 / Esc / 插入收尾）的话把窗口
-    // 藏回去，PICKER_OPEN 跟随最新状态——不把「已关」的会话复活成幽灵面板。
-    {
-        let session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
-        if session.open_gen != gen {
-            drop(session);
-            let _ = window.hide();
-            return;
-        }
+    // 竞态复查：show 期间被收起（点外 / Esc / 插入收尾）的话把窗口藏回去，
+    // PICKER_OPEN 跟随最新状态——不把「已关」的会话复活成幽灵面板。
+    if current_generation() != gen {
+        let _ = window.hide();
+        return;
     }
 
-    let payload = picker_payload(focus, gen);
-    crate::events::picker_update(app, &payload);
     // 页面可能正在冷启动重载（本路径的 Reload / WebView2 渲染进程空闲回收
     // 后的重建——闲置几分钟按侧键必踩）：首发会被重置中的页面吞掉，面板
     // 表现为「闪一下就空」。延迟补发一次，仅当代际仍匹配（用户已收起 / 已
     // 重开的新会话不追打）。
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
         if current_generation() == gen {
             let payload = current_payload(Some(focus));
             crate::events::picker_update(&app2, &payload);
@@ -210,10 +381,31 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
     });
 }
 
-/// 落位 + 硬化 + show（open 的公共尾段；销毁竞态重试路径复用同一套动作）。
+/// 渲染层完成新代际面板渲染与布局测量后的确认入口（`commands::picker_ready` 调用）。
+/// 唤醒等待中的 `open_picker` 立即 `show()`，并短等 `show()` 完成再返回，
+/// 使前端入场淡入严格从窗口可见起播。
+pub(crate) fn ack_ready(gen: u64) {
+    if gen == 0 {
+        return;
+    }
+    let active = current_generation();
+    if active != 0 && gen < active {
+        return;
+    }
+    READY_GATE.ack_ready_and_wait_shown(
+        gen,
+        || {
+            let cur = current_generation();
+            cur == 0 || cur != gen
+        },
+        Duration::from_millis(PICKER_SHOWN_WAIT_MS),
+    );
+}
+
+/// 定位 + 硬化 + 复位鼠标交互（窗口保持隐藏，待渲染层就绪后再 show）。
 /// 硬化走 [`crate::windowing::harden_picker_window`]（含 WebView2 浏览器
 /// 快捷键关闭），与 `ensure_picker_window` 同一套，不漏关 Ctrl+F。
-fn place_show_picker<R: Runtime>(
+fn prepare_picker_window<R: Runtime>(
     app: &AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
     width: f64,
@@ -222,7 +414,7 @@ fn place_show_picker<R: Runtime>(
     let _ = window.set_size(tauri::LogicalSize::new(width, PICKER_WINDOW_H));
     place_picker_window(app, window, anchor);
     crate::windowing::harden_picker_window(window);
-    window.show()
+    Ok(())
 }
 
 /// 打开序列中途失败的回滚：仅当仍是本代时清会话（不误伤后来者）。
@@ -233,17 +425,24 @@ fn rollback_open(gen: u64) {
         session.prev_foreground = 0;
         PICKER_OPEN.store(false, Ordering::SeqCst);
     }
+    drop(session);
+    READY_GATE.wake();
 }
 
-/// 收起面板：隐藏窗口、清会话。幂等，任意路径可调（Esc / 点外 / CloseRequested）。
+/// 收起面板：柔和淡出后隐藏窗口、清会话。幂等，任意路径可调（Esc / 点外 / CloseRequested）。
 pub fn close_picker<R: Runtime>(app: &AppHandle<R>) {
     close_generation(app, None);
 }
 
 /// 代际条件收起：`want = Some(gen)` 只收那一代（`picker_insert` 的插入收尾），
 /// `None` 无条件收。收不动时（会话已关 / 已换代）什么都不做。
+///
+/// 窗口可见时先发 `picker-closing` 让渲染层柔和淡出：
+/// - 立刻切 `set_ignore_cursor_events(true)`，淡出期间不挡任何鼠标点击；
+/// - 仅当键盘焦点仍在面板自身时立即还给先前应用，关完立即可打字且不抢点外新焦点；
+/// - `PICKER_FADE_OUT_MS` 后复查仍是关闭态才 `hide()` 并复位鼠标交互（期间若重开不误杀）。
 pub(crate) fn close_generation<R: Runtime>(app: &AppHandle<R>, want: Option<u64>) {
-    {
+    let (closing_gen, prev_fg) = {
         let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
         if session.open_gen == 0 {
             return;
@@ -253,18 +452,40 @@ pub(crate) fn close_generation<R: Runtime>(app: &AppHandle<R>, want: Option<u64>
                 return;
             }
         }
+        let closing_gen = session.open_gen;
+        let prev_fg = session.prev_foreground;
         session.open_gen = 0;
         session.prev_foreground = 0;
         session.focus = PickerFocus::Both;
         PICKER_OPEN.store(false, Ordering::SeqCst);
+        (closing_gen, prev_fg)
+    };
+    READY_GATE.wake();
+
+    let Some(window) = app.get_webview_window(crate::windowing::PICKER_WINDOW_LABEL) else {
+        return;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+        let _ = window.set_ignore_cursor_events(false);
+        return;
     }
-    if let Some(window) = app.get_webview_window(crate::windowing::PICKER_WINDOW_LABEL) {
-        if window.is_visible().unwrap_or(false) {
-            if let Err(e) = window.hide() {
-                log::warn!("picker: hide failed: {e}");
-            }
+
+    let _ = window.set_ignore_cursor_events(true);
+    restore_focus_if_picker(&window, prev_fg);
+    crate::events::picker_closing(app, closing_gen);
+
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(PICKER_FADE_OUT_MS)).await;
+        if current_generation() != 0 {
+            return;
         }
-    }
+        if let Some(win) = app2.get_webview_window(crate::windowing::PICKER_WINDOW_LABEL) {
+            let _ = win.hide();
+            let _ = win.set_ignore_cursor_events(false);
+        }
+    });
 }
 
 /// 当前会话代际（0 = 关闭）。`picker_insert` 开场快照，收尾时条件收起用。
@@ -445,6 +666,22 @@ pub(crate) fn restore_foreground_hwnd(hwnd: isize) {
     }
 }
 
+/// 关闭淡出期间仅当键盘焦点仍在面板自身时立即还给先前应用：
+/// 按 Esc / 再按侧键关闭后可立即在原应用打字不丢字，同时不抢走点外刚激活的其他应用焦点。
+#[cfg(windows)]
+fn restore_focus_if_picker<R: Runtime>(window: &tauri::WebviewWindow<R>, prev_fg: isize) {
+    if prev_fg == 0 {
+        return;
+    }
+    let picker_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    if picker_hwnd != 0 && current_foreground() == picker_hwnd {
+        restore_foreground_hwnd(prev_fg);
+    }
+}
+
+#[cfg(not(windows))]
+fn restore_focus_if_picker<R: Runtime>(_window: &tauri::WebviewWindow<R>, _prev_fg: isize) {}
+
 #[cfg(not(windows))]
 pub(crate) fn restore_foreground_hwnd(_hwnd: isize) {}
 
@@ -602,5 +839,63 @@ mod tests {
         assert_eq!(PickerFocus::parse("clipboard"), PickerFocus::Clipboard);
         assert_eq!(PickerFocus::parse("both"), PickerFocus::Both);
         assert_eq!(PickerFocus::parse("bogus"), PickerFocus::Snippets);
+    }
+
+    #[test]
+    fn ready_gate_wakes_host_and_renderer_in_order() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        let gate = Arc::new(ReadyGate::new());
+        gate.on_open_start();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let gate_host = Arc::clone(&gate);
+        let cancel_host = Arc::clone(&cancelled);
+        let host = std::thread::spawn(move || {
+            let ok = gate_host.wait_ready_or_cancelled(
+                1,
+                || cancel_host.load(Ordering::SeqCst),
+                Duration::from_millis(500),
+            );
+            assert!(ok);
+            gate_host.mark_shown(1);
+        });
+
+        // 模拟渲染层在稍晚时确认就绪并等待宿主 show() 完成。
+        std::thread::sleep(Duration::from_millis(15));
+        let cancel_front = Arc::clone(&cancelled);
+        gate.ack_ready_and_wait_shown(
+            1,
+            || cancel_front.load(Ordering::SeqCst),
+            Duration::from_millis(500),
+        );
+        host.join().unwrap();
+    }
+
+    #[test]
+    fn ready_gate_returns_immediately_if_cancelled_during_wait() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        let gate = Arc::new(ReadyGate::new());
+        gate.on_open_start();
+        let cancelled = Arc::new(AtomicBool::new(false));
+
+        let gate_cancel = Arc::clone(&gate);
+        let cancel_flag = Arc::clone(&cancelled);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            cancel_flag.store(true, Ordering::SeqCst);
+            gate_cancel.wake();
+        });
+
+        let started = Instant::now();
+        let ready = gate.wait_ready_or_cancelled(
+            2,
+            || cancelled.load(Ordering::SeqCst),
+            Duration::from_secs(2),
+        );
+        assert!(!ready);
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 }

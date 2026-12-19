@@ -12,7 +12,7 @@
 //! - `inject-fallback` → overlay (HUD soft hint)
 //! - `capsule-hint` → overlay (HUD soft hint, arbitrary text)
 //! - `hint` → main (non-error guidance toast)
-//! - `picker-update` → picker (contains recent-clipboard text)
+//! - `picker-update` / `picker-closing` → picker (data push + fade-out trigger)
 //! - `hub-update` → hub (contains selection preview + LLM results)
 //! - `start-recording` / `stop-recording` / `streaming-final` → background
 //! - `config-updated` → background (masked config, mic hot-reload)
@@ -97,6 +97,11 @@ pub(crate) fn capsule_nudge<R: Runtime>(app: &AppHandle<R>) {
 /// 速插面板数据（含最近剪贴板全文）：仅 picker。
 pub(crate) fn picker_update<R: Runtime>(app: &AppHandle<R>, payload: &serde_json::Value) {
     let _ = app.emit_to(PICKER_WINDOW_LABEL, "picker-update", payload);
+}
+
+/// 速插面板柔和淡出通知（带关闭代际）：仅 picker。
+pub(crate) fn picker_closing<R: Runtime>(app: &AppHandle<R>, gen: u64) {
+    let _ = app.emit_to(PICKER_WINDOW_LABEL, "picker-closing", serde_json::json!({ "gen": gen }));
 }
 
 /// 选区 hub 数据（含选区预览与 LLM 结果）：仅 hub。

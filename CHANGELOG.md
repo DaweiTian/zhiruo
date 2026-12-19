@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.23.8](https://github.com/DaweiTian/zhiruo/compare/v0.23.5...v0.23.8) (2026-12-19)
+
+快速剪贴板面板动效打磨批次：柔和淡入弹出、平滑淡出收起，彻底消除侧键呼出跳动与闪烁。
+
+### Features
+
+- **picker:** 优化剪贴板弹窗呼出与收起过渡——打开时通过 `ReadyGate` 握手在窗口隐藏态先推新数据并完成长条目测量，窗口显示后再以 `160ms` 轻柔上浮 `4px` + 淡入呈现（去掉 `scale` 缩放跳动），并禁用 Windows DWM 原生突兀过渡，消除旧画面闪现与重排跳动 ([cdb1935](https://github.com/DaweiTian/zhiruo/commit/cdb1935acb316af6a48be1687c2a3d7c31fd7369))
+- **picker:** 收起面板（侧键再按 / Esc / 点外 / 插入条目）时新增 `110ms` 平滑淡出与微沉过渡，淡出期间窗口立即切鼠标穿透不拦截点击，且仅在焦点仍在面板自身时立即还焦给先前应用，关闭后可立即打字不丢字；系统开启「减弱动态效果」时自动降级为纯透明度过渡 ([cdb1935](https://github.com/DaweiTian/zhiruo/commit/cdb1935acb316af6a48be1687c2a3d7c31fd7369))
+
 ### [0.23.5](https://github.com/DaweiTian/zhiruo/compare/v0.23.0...v0.23.5) (2026-12-19)
 
 快速剪贴板面板长内容体验优化批次：单条 3.5cm 自动折叠与渐隐省略、展开/收起与滚轮自动收起、极细滚动条与切页签防闪烁。

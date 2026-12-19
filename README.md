@@ -53,7 +53,7 @@ cursor is active.
 - **Quick-insert clipboard panel** — press a mouse side button to open a pointer-anchored panel with
   recent clipboard history and pinned snippets, built-in search, dual image/text entries, smart
   sensitive-content filtering, 3.5 cm auto-collapsing with expand/collapse controls for long text,
-  and a slim scrollbar with flicker-free tab switching.
+  and smooth fade-in / fade-out transitions with a slim, flicker-free scrollbar.
 - **Desktop-native workflow** — configurable global hotkeys, microphone selection, a status HUD,
   launch-at-login support, update checks, and focused-app text injection.
 - **Local history** — search, copy, inspect, and delete recent transcripts; records are retained on

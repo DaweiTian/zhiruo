@@ -602,6 +602,8 @@
     "pin": "固定到常用词",
     "unpin": "取消固定",
     "delete": "删除",
+    "expand": "展开",
+    "collapse": "收起",
     "pinned": "已固定到常用词",
     "pinTooLong": "超出常用词长度上限（256 字符）",
     "pinFull": "常用词已满（100 条）",

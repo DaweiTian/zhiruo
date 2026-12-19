@@ -8,6 +8,9 @@
  *   使用计数排序、剪贴板最新在前；
  * - 条目尾部动作按钮（hover / 选中时显现）：剪贴板条目「固定」（**移动**
  *   进常用词）+「删除」，常用词条目「删除」（= 取消固定，不回填剪贴板）；
+ * - 长条目自动折叠：单个条目最高固定 3.5cm（正文区上限 6rem），超出后自动折叠
+ *   仅展示前半部分并做底部渐隐省略，底部显示小巧「展开 / 收起」按钮；点击
+ *   条目主体仍直接插入，展开后未插入也未收起时滚动滚轮自动折叠；
  * - ←/→ 切换页签，↑/↓ + Enter 键盘速选，Delete 删除选中项，Esc 收起
  *   （点外 / 再按侧键收起走 `mouse.rs` 钩子）；Ctrl+F / 搜索按钮开自建搜索
  *   （过滤当前页签；WebView 自带查找栏已由 `windowing::
@@ -36,12 +39,24 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { toast } from 'sonner'
-import { Clipboard, Pin, PinOff, Search, Trash2, X, type LucideIcon } from 'lucide-react'
+import {
+  ChevronDown,
+  ChevronUp,
+  Clipboard,
+  Pin,
+  PinOff,
+  Search,
+  Trash2,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { collapseOnWheel, isTextOverflowing, toggleExpandedKey } from '@/lib/picker-collapse'
 import { MAX_SNIPPET_LENGTH } from '@/shared/llm-config'
 import type { PickerClipboardEntry, PickerUpdatePayload } from '@/lib/tauri-api'
 
@@ -156,6 +171,8 @@ export function Picker() {
   // 自建搜索（WebView 查找栏禁用后的唯一搜索入口）：过滤当前页签条目。
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
+  // 当前展开的长条目 key（同一时刻最多展开一条）；重开面板 / 切页签 / 滚轮自动复位。
+  const [expandedKey, setExpandedKey] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -184,6 +201,7 @@ export function Picker() {
         lastGenRef.current = gen
         setSearchOpen(false)
         setQuery('')
+        setExpandedKey(null)
       }
     }
   }, [])
@@ -280,9 +298,26 @@ export function Picker() {
       setTabAnim(true)
       setActiveTab(tab)
       setTouchedIndex(null)
+      setExpandedKey(null)
     },
     [activeTab],
   )
+
+  // 长条目折叠/展开交互：同一时刻只展开一条；滚轮发生有效位移时自动折叠。
+  const toggleExpand = useCallback((key: string) => {
+    setExpandedKey((current) => toggleExpandedKey(current, key))
+  }, [])
+
+  const handleWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
+    if (event.deltaX === 0 && event.deltaY === 0) return
+    setExpandedKey((current) => collapseOnWheel(current, event.deltaX, event.deltaY))
+  }, [])
+
+  const handleOverflowChange = useCallback((key: string, overflowing: boolean) => {
+    if (!overflowing) {
+      setExpandedKey((current) => (current === key ? null : current))
+    }
+  }, [])
 
   // 打开反馈：卡片做仅 transform 的轻微弹入。绝不动 opacity——窗口 show 先于
   // picker-update 到达，面板此刻已可见，从透明度 0 重播必闪一帧（0.17.0 教训）。
@@ -341,6 +376,7 @@ export function Picker() {
     setSearchOpen(false)
     setQuery('')
     setTouchedIndex(null)
+    setExpandedKey(null)
   }, [])
   const toggleSearch = useCallback(() => {
     if (searchOpen) closeSearch()
@@ -465,17 +501,21 @@ export function Picker() {
       if (visibleItems.length === 0) return
       if (event.key === 'ArrowDown') {
         event.preventDefault()
+        setExpandedKey(null)
         setTouchedIndex(Math.min(selectedIndex + 1, visibleItems.length - 1))
       } else if (event.key === 'ArrowUp') {
         event.preventDefault()
+        setExpandedKey(null)
         setTouchedIndex(Math.max(selectedIndex - 1, 0))
       } else if (event.key === 'Home') {
         if (inSearch) return
         event.preventDefault()
+        setExpandedKey(null)
         setTouchedIndex(0)
       } else if (event.key === 'End') {
         if (inSearch) return
         event.preventDefault()
+        setExpandedKey(null)
         setTouchedIndex(visibleItems.length - 1)
       } else if (event.key === 'Enter') {
         event.preventDefault()
@@ -521,6 +561,7 @@ export function Picker() {
     <div
       className="fixed inset-0 select-none overflow-hidden"
       onClick={close}
+      onWheel={handleWheel}
       onContextMenu={(event) => {
         event.preventDefault()
         close()
@@ -602,6 +643,7 @@ export function Picker() {
                 onChange={(event) => {
                   setQuery(event.target.value)
                   setTouchedIndex(null)
+                  setExpandedKey(null)
                 }}
                 placeholder={t('picker.searchPlaceholder')}
                 aria-label={t('picker.search')}
@@ -617,6 +659,7 @@ export function Picker() {
                   onClick={() => {
                     setQuery('')
                     setTouchedIndex(null)
+                    setExpandedKey(null)
                     searchInputRef.current?.focus()
                   }}
                 >
@@ -654,9 +697,12 @@ export function Picker() {
                   index={index}
                   delayMs={Math.min(index * 28, 280)}
                   selected={index === selectedIndex}
+                  expanded={expandedKey === item.key}
                   showTime={activeTab === 'clipboard'}
                   onPin={activeTab === 'clipboard' ? pin : undefined}
                   onSelect={setTouchedIndex}
+                  onToggleExpand={toggleExpand}
+                  onOverflowChange={handleOverflowChange}
                   onInsert={insert}
                   onInsertImage={insertImage}
                   onDelete={remove}
@@ -726,9 +772,12 @@ function ItemRow({
   index,
   delayMs,
   selected,
+  expanded,
   showTime,
   onPin,
   onSelect,
+  onToggleExpand,
+  onOverflowChange,
   onInsert,
   onInsertImage,
   onDelete,
@@ -737,57 +786,88 @@ function ItemRow({
   index: number
   delayMs: number
   selected: boolean
+  expanded: boolean
   showTime: boolean
   onPin?: (item: FlatItem) => void
   onSelect: (index: number) => void
+  onToggleExpand: (key: string) => void
+  onOverflowChange: (key: string, overflowing: boolean) => void
   onInsert: (item: FlatItem) => void
   onInsertImage?: (item: FlatItem) => void
   onDelete: (item: FlatItem) => void
 }) {
   const { t } = useTranslation()
+  const canCollapse = !item.isImage
+  const textRef = useRef<HTMLSpanElement>(null)
+  const [overflowing, setOverflowing] = useState(false)
+
+  // 正文溢出检测：挂载 / 文本变更 / 面板宽度或字体变化时测量自然渲染高度。
+  // 异步放进 rAF（不在 effect 同步体内 setState，也不在 ResizeObserver 同步回调里写布局），
+  // 避免触发级联渲染告警或 ResizeObserver loop。
+  useEffect(() => {
+    if (!canCollapse) return
+    const el = textRef.current
+    if (!el) return
+
+    let frameId: number | null = null
+    const scheduleMeasure = () => {
+      if (frameId !== null) cancelAnimationFrame(frameId)
+      frameId = requestAnimationFrame(() => {
+        frameId = null
+        const nextOverflowing = isTextOverflowing(el.scrollHeight)
+        setOverflowing((prev) => (prev === nextOverflowing ? prev : nextOverflowing))
+        if (!nextOverflowing) {
+          onOverflowChange(item.key, false)
+        }
+      })
+    }
+
+    scheduleMeasure()
+
+    window.addEventListener('resize', scheduleMeasure)
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null
+    observer?.observe(el)
+
+    return () => {
+      if (frameId !== null) cancelAnimationFrame(frameId)
+      window.removeEventListener('resize', scheduleMeasure)
+      observer?.disconnect()
+    }
+  }, [canCollapse, item.key, item.text, onOverflowChange])
+
+  const collapsed = canCollapse && overflowing && !expanded
+  const showFooterExpand = canCollapse && overflowing
+  const showStandaloneFooter = canCollapse && (showTime || showFooterExpand)
+
   return (
     <div
       data-selected={selected}
+      data-collapsed={canCollapse ? collapsed : undefined}
       style={{ animationDelay: `${delayMs}ms` }}
       className={cn(
-        'picker-item-in group flex w-full items-center gap-1 rounded-lg pr-1 text-xs',
+        'picker-item-in group flex w-full flex-col overflow-hidden rounded-lg pr-1 text-xs',
         'transition-colors duration-150',
+        canCollapse && !expanded && 'max-h-[3.5cm]',
         selected
           ? 'bg-primary/15 text-foreground ring-1 ring-primary/35'
           : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground',
       )}
       onMouseEnter={() => onSelect(index)}
     >
-      {/* 双载荷条目：缩略图是独立按钮（以图片插入），主体 = 插文本——嵌套
-          button 非法，故缩略图放主体外（纯图片条目整行即插图片，缩略图仍在
-          主体内）。 */}
-      {item.isBoth && onInsertImage && (
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label={t('picker.insertImage')}
-          title={t('picker.insertImage')}
-          className="ml-1 flex h-9 w-12 shrink-0 items-center justify-center overflow-hidden rounded bg-muted ring-1 ring-border/60"
-          onClick={() => onInsertImage(item)}
-        >
-          {item.thumb ? (
-            <img src={item.thumb} alt="" className="h-full w-full object-cover" draggable={false} />
-          ) : (
-            <span className="text-[9px] leading-none text-muted-foreground">
-              {t('picker.imageEntry')}
-            </span>
-          )}
-        </button>
-      )}
-      {/* 主体点击 = 插入；尾部动作按钮独立，不冒泡到插入。 */}
-      <button
-        type="button"
-        tabIndex={-1}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left"
-        onClick={() => onInsert(item)}
-      >
-        {item.isImage && (
-          <span className="flex h-9 w-12 shrink-0 items-center justify-center overflow-hidden rounded bg-muted ring-1 ring-border/60">
+      <div className="flex w-full items-start gap-1">
+        {/* 双载荷条目：缩略图是独立按钮（以图片插入），主体 = 插文本——嵌套
+            button 非法，故缩略图放主体外（纯图片条目整行即插图片，缩略图仍在
+            主体内）。 */}
+        {item.isBoth && onInsertImage && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t('picker.insertImage')}
+            title={t('picker.insertImage')}
+            className="ml-1 mt-1.5 flex h-9 w-12 shrink-0 items-center justify-center overflow-hidden rounded bg-muted ring-1 ring-border/60"
+            onClick={() => onInsertImage(item)}
+          >
             {item.thumb ? (
               <img
                 src={item.thumb}
@@ -800,55 +880,118 @@ function ItemRow({
                 {t('picker.imageEntry')}
               </span>
             )}
-          </span>
-        )}
-        <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-          <span className="w-full min-w-0 truncate whitespace-pre-wrap break-words">
-            {item.text}
-          </span>
-          {/* 时间标签在条目底部自成一行——挂右侧太挤正文宽度（0.15.x）。 */}
-          {showTime && item.timeLabel && (
-            <span className="text-[9px] leading-none text-muted-foreground">{item.timeLabel}</span>
-          )}
-        </span>
-      </button>
-      {/* 动作按钮纵向排列（0.12 用户拍板）：两枚小图标上下叠，少挤正文宽度。
-          hover / 选中时淡入——常显太抢正文。剪贴板条目 = 固定（上）+ 删除（下）；
-          常用词条目 = 取消固定。图片条目不能变文本常用词，只留删除。 */}
-      <div
-        className={cn(
-          'flex shrink-0 flex-col gap-0.5 opacity-0 transition-opacity duration-150',
-          'group-hover:opacity-100',
-          selected && 'opacity-100',
-        )}
-      >
-        {onPin && !item.isImage && (
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={t('picker.pin')}
-            title={t('picker.pin')}
-            className="rounded-md p-0.5 text-muted-foreground/70 transition-colors hover:bg-primary/15 hover:text-primary"
-            onClick={() => onPin(item)}
-          >
-            <Pin className="h-3.5 w-3.5" />
           </button>
         )}
+        {/* 主体点击 = 插入（折叠态与展开态正文中间均同正常条目直接插入）；底部展开/收起按钮独立兄弟节点，不冒泡到插入。 */}
         <button
           type="button"
           tabIndex={-1}
-          aria-label={item.kind === 'clipboard' ? t('picker.delete') : t('picker.unpin')}
-          title={item.kind === 'clipboard' ? t('picker.delete') : t('picker.unpin')}
-          className="rounded-md p-0.5 text-muted-foreground/70 transition-colors hover:bg-destructive/15 hover:text-destructive"
-          onClick={() => onDelete(item)}
-        >
-          {item.kind === 'clipboard' ? (
-            <Trash2 className="h-3.5 w-3.5" />
-          ) : (
-            <PinOff className="h-3.5 w-3.5" />
+          className={cn(
+            'flex min-w-0 flex-1 gap-2 rounded-md px-2 py-1.5 text-left',
+            item.isImage ? 'items-center' : 'items-start',
           )}
+          onClick={() => onInsert(item)}
+        >
+          {item.isImage && (
+            <span className="flex h-9 w-12 shrink-0 items-center justify-center overflow-hidden rounded bg-muted ring-1 ring-border/60">
+              {item.thumb ? (
+                <img
+                  src={item.thumb}
+                  alt=""
+                  className="h-full w-full object-cover"
+                  draggable={false}
+                />
+              ) : (
+                <span className="text-[9px] leading-none text-muted-foreground">
+                  {t('picker.imageEntry')}
+                </span>
+              )}
+            </span>
+          )}
+          <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+            <span
+              ref={textRef}
+              className={cn(
+                'block w-full min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-[1.5]',
+                canCollapse && !expanded && 'picker-text-clamp',
+                collapsed && 'picker-text-fade',
+              )}
+            >
+              {item.text}
+            </span>
+            {/* 纯图片条目无底栏，时间保持在主体底部。 */}
+            {!canCollapse && showTime && item.timeLabel && (
+              <span className="text-[9px] leading-none text-muted-foreground">
+                {item.timeLabel}
+              </span>
+            )}
+          </span>
         </button>
+        {/* 动作按钮纵向排列（0.12 用户拍板）：两枚小图标上下叠，少挤正文宽度。
+            hover / 选中时淡入——常显太抢正文。剪贴板条目 = 固定（上）+ 删除（下）；
+            常用词条目 = 取消固定。图片条目不能变文本常用词，只留删除。 */}
+        <div
+          className={cn(
+            'mt-1.5 flex shrink-0 flex-col gap-0.5 opacity-0 transition-opacity duration-150',
+            'group-hover:opacity-100',
+            selected && 'opacity-100',
+          )}
+        >
+          {onPin && !item.isImage && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={t('picker.pin')}
+              title={t('picker.pin')}
+              className="rounded-md p-0.5 text-muted-foreground/70 transition-colors hover:bg-primary/15 hover:text-primary"
+              onClick={() => onPin(item)}
+            >
+              <Pin className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={item.kind === 'clipboard' ? t('picker.delete') : t('picker.unpin')}
+            title={item.kind === 'clipboard' ? t('picker.delete') : t('picker.unpin')}
+            className="rounded-md p-0.5 text-muted-foreground/70 transition-colors hover:bg-destructive/15 hover:text-destructive"
+            onClick={() => onDelete(item)}
+          >
+            {item.kind === 'clipboard' ? (
+              <Trash2 className="h-3.5 w-3.5" />
+            ) : (
+              <PinOff className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
       </div>
+      {/* 底栏：左侧相对时间（剪贴板），右侧小巧展开/收起按钮（仅内容超出 3.5cm 时出现）。 */}
+      {showStandaloneFooter && (
+        <div className="flex shrink-0 items-center justify-between gap-2 px-2 pb-1 pt-0.5">
+          {showTime && item.timeLabel ? (
+            <span className="text-[9px] leading-none text-muted-foreground">{item.timeLabel}</span>
+          ) : (
+            <span />
+          )}
+          {showFooterExpand && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-expanded={expanded}
+              aria-label={expanded ? t('picker.collapse') : t('picker.expand')}
+              title={expanded ? t('picker.collapse') : t('picker.expand')}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground transition-colors duration-150 hover:bg-accent/70 hover:text-foreground"
+              onClick={(event) => {
+                event.stopPropagation()
+                onToggleExpand(item.key)
+              }}
+            >
+              <span>{expanded ? t('picker.collapse') : t('picker.expand')}</span>
+              {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

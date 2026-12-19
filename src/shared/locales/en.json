@@ -602,6 +602,8 @@
     "pin": "Pin to snippets",
     "unpin": "Unpin",
     "delete": "Delete",
+    "expand": "Expand",
+    "collapse": "Collapse",
     "pinned": "Pinned to snippets",
     "pinTooLong": "Over the snippet length limit (256 chars)",
     "pinFull": "Snippet list is full (100 entries)",

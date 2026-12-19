@@ -1195,6 +1195,16 @@ html.dark .vk-seg-plate {
   }
 }
 
+/* 长条目折叠态：正文先锁 6rem 高度防首帧闪烁撑爆弹窗；确认溢出后再加渐隐遮罩。 */
+.picker-text-clamp {
+  overflow: hidden;
+  max-height: 6rem;
+}
+.picker-text-fade {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.25rem), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.25rem), transparent 100%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .picker-tab-in[data-anim='on'][data-dir='fwd'],
   .picker-tab-in[data-anim='on'][data-dir='back'],

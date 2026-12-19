@@ -2,15 +2,22 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
-### [0.23.9](https://github.com/DaweiTian/zhiruo/compare/v0.23.8...v0.23.9) (2026-12-19)
+## [0.24.0](https://github.com/DaweiTian/zhiruo/compare/v0.23.5...v0.24.0) (2026-12-19)
 
-剪贴板快速插入面板焦点还焦与悬停选中稳定性修复：根治首次弹出点击难注入、滑过条目突然锁定第一条，并补齐单飞防重入与代际守卫。
+剪贴板弹窗动效与还焦稳定性修复 + Hub 翻译结果预览确认插入。
+
+### Features
+
+- **hub:** 选区快捷 Hub 翻译改为结果弹窗预览——翻译完成后不再直接覆盖焦点处，而是放大窗口展示纯文本翻译结果卡片（支持局部文本选择），提供「复制」与「插入」两枚按钮，用户确认后再按代际插入当前焦点应用（失败保持卡片可重试，仅写入剪贴板时明确提示手动粘贴）；润色改写与翻译快捷键保持原直接替换行为 ([62626c6](https://github.com/DaweiTian/zhiruo/commit/62626c6), [2515468](https://github.com/DaweiTian/zhiruo/commit/2515468))
+- **picker:** 优化剪贴板弹窗呼出与收起过渡——打开时通过 `ReadyGate` 握手在窗口隐藏态先推新数据并完成长条目测量，窗口显示后再以 `160ms` 轻柔上浮 `4px` + 淡入呈现（去掉 `scale` 缩放跳动），并禁用 Windows DWM 原生突兀过渡，消除旧画面闪现与重排跳动 ([cdb1935](https://github.com/DaweiTian/zhiruo/commit/cdb1935acb316af6a48be1687c2a3d7c31fd7369))
+- **picker:** 收起面板（侧键再按 / Esc / 点外 / 插入条目）时新增 `110ms` 平滑淡出与微沉过渡，淡出期间窗口立即切鼠标穿透不拦截点击，且仅在焦点仍在面板自身时立即还焦给先前应用，关闭后可立即打字不丢字；系统开启「减弱动态效果」时自动降级为纯透明度过渡 ([cdb1935](https://github.com/DaweiTian/zhiruo/commit/cdb1935acb316af6a48be1687c2a3d7c31fd7369))
 
 ### Bug Fixes
 
-- **picker:** 修复剪贴板面板首次弹出点击条目难插入目标焦点的问题——拆分 `windowing::harden_picker_window` 不再误给面板设 `set_focusable(false)` / `WS_EX_NOACTIVATE` 并消除开面板重复硬化；Windows 还焦路径改为同时挂载当前前台线程与目标线程输入队列（`ThreadInputAttach` + `BringWindowToTop` + `SetForegroundWindow`）、轮询确认切回目标窗口并带 Alt 保底，未切回目标窗口时中止粘贴避免 `Ctrl+V` 打进面板自身；`close_picker_panel` 改为异步命令避免阻塞主 UI 线程
-- **picker:** 修复面板打开后鼠标滑过多个条目时偶发突然锁定第一条获取焦点的问题——正常热窗口握手就绪后不再无条件触发 700ms 延迟 `picker-update` 补发；前端 `applyPayload` 仅在新代际（`gen` 递增）时重置选中态与页签，改用内容寻址稳定 key（`picker-selection.ts`）避免条目过期/新增引发整批重挂载，且仅在键盘导航时触发 `scrollIntoView`
-- **picker:** 补齐审查加固——前后端双层单飞防重入（`begin_insert` / `insertingRef`）防双击或连按 Enter 重复粘贴、拒绝已关闭态（`gen == 0`）与滞后代际（`gen < latestGenRef.current`）竞态、将还焦与注入调度至 `spawn_blocking`、拦截 `picker` 的 `CloseRequested`（Alt+F4）防止窗口销毁后 `PICKER_OPEN` 卡死
+- **picker:** 修复剪贴板面板首次弹出点击条目难插入目标焦点的问题——拆分 `windowing::harden_picker_window` 不再误给面板设 `set_focusable(false)` / `WS_EX_NOACTIVATE` 并消除开面板重复硬化；Windows 还焦路径改为同时挂载当前前台线程与目标线程输入队列（`ThreadInputAttach` + `BringWindowToTop` + `SetForegroundWindow`）、轮询确认切回目标窗口并带 Alt 保底，未切回目标窗口时中止粘贴避免 `Ctrl+V` 打进面板自身；`close_picker_panel` 改为异步命令避免阻塞主 UI 线程 ([aa57254](https://github.com/DaweiTian/zhiruo/commit/aa57254))
+- **picker:** 修复面板打开后鼠标滑过多个条目时偶发突然锁定第一条获取焦点的问题——正常热窗口握手就绪后不再无条件触发 700ms 延迟 `picker-update` 补发；前端 `applyPayload` 仅在新代际（`gen` 递增）时重置选中态与页签，改用内容寻址稳定 key（`picker-selection.ts`）避免条目过期/新增引发整批重挂载，且仅在键盘导航时触发 `scrollIntoView` ([aa57254](https://github.com/DaweiTian/zhiruo/commit/aa57254))
+- **picker:** 补齐审查加固——前后端双层单飞防重入（`begin_insert` / `insertingRef`）防双击或连按 Enter 重复粘贴、拒绝已关闭态（`gen == 0`）与滞后代际（`gen < latestGenRef.current`）竞态、将还焦与注入调度至 `spawn_blocking`、拦截 `picker` 的 `CloseRequested`（Alt+F4）防止窗口销毁后 `PICKER_OPEN` 卡死 ([aa57254](https://github.com/DaweiTian/zhiruo/commit/aa57254))
+- **hub:** 翻译预览确认插入审查加固——`open_hub` 先收速插面板再快照前台并排除自身句柄；译文暂存与失败回滚统一改走 `commit_translate_result_if` 原子代际写入；防御性还焦失败时中止粘贴并保留译文供重试；前后端双层单飞防重入与复制/插入互斥；`copiedOnly` 回退态居中提示手动粘贴，原文入史移入 `spawn_blocking` ([2515468](https://github.com/DaweiTian/zhiruo/commit/2515468))
 
 ### [0.23.8](https://github.com/DaweiTian/zhiruo/compare/v0.23.5...v0.23.8) (2026-12-19)
 

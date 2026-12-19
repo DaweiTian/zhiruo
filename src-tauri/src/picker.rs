@@ -642,13 +642,13 @@ pub(crate) fn resize_picker_width<R: Runtime>(app: &AppHandle<R>, width: f64) ->
 }
 
 #[cfg(windows)]
-fn current_foreground() -> isize {
+pub(crate) fn current_foreground() -> isize {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     unsafe { GetForegroundWindow() as isize }
 }
 
 #[cfg(not(windows))]
-fn current_foreground() -> isize {
+pub(crate) fn current_foreground() -> isize {
     0
 }
 

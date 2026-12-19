@@ -413,7 +413,38 @@ pub(crate) async fn capture_selection_text() -> Result<Option<String>, String> {
     Ok(original.filter(|text| !text.trim().is_empty()))
 }
 
-/// 对已捕获的选区文本执行动作并输出（hub 动作点击后调用）：
+/// 仅执行翻译并返回清洗后的译文，不改动剪贴板与选区（供 Hub 预览确认后
+/// 由用户点击复制或插入，以及快捷键翻译共享调用）。
+pub(crate) async fn translate_text_only<R: Runtime>(
+    app: &AppHandle<R>,
+    original: &str,
+    target_language: Option<&str>,
+) -> Result<String, String> {
+    let config = app
+        .try_state::<AppState>()
+        .map(|s| s.config.load())
+        .unwrap_or_default();
+    let target_language = target_language
+        .map(str::trim)
+        .filter(|lang| !lang.is_empty())
+        .unwrap_or_else(|| {
+            if config.translation.target_language.trim().is_empty() {
+                "English"
+            } else {
+                config.translation.target_language.trim()
+            }
+        });
+    let processed = llm::translate_text(original, target_language, &config.llm_refine)
+        .await
+        .map_err(|e| format!("翻译失败：{e}"))?;
+    let processed = crate::inject::strip_control_chars(&processed);
+    if processed.trim().is_empty() {
+        return Err("处理结果为空，未写回内容，已保留原文。".into());
+    }
+    Ok(processed)
+}
+
+/// 对已捕获的选区文本执行动作并输出（hub 润色 / 解释与翻译快捷键共用）：
 /// LLM 处理 → 改写类粘贴覆盖选区（先复查选区未变、原文进历史）。
 ///
 /// `guard` 由调用方持有：改写类输出要用它写入 / 恢复剪贴板；解释类不动剪贴板。
@@ -432,21 +463,7 @@ pub(crate) async fn run_with_text<R: Runtime>(
         .unwrap_or_default();
 
     let processed = match action {
-        SelectionAction::Translate => {
-            let target_language = target_language
-                .map(str::trim)
-                .filter(|lang| !lang.is_empty())
-                .unwrap_or_else(|| {
-                    if config.translation.target_language.trim().is_empty() {
-                        "English"
-                    } else {
-                        config.translation.target_language.trim()
-                    }
-                });
-            llm::translate_text(original, target_language, &config.llm_refine)
-                .await
-                .map_err(|e| format!("翻译失败：{e}"))?
-        }
+        SelectionAction::Translate => translate_text_only(app, original, target_language).await?,
         SelectionAction::Polish => llm::polish_text(original, &config.llm_refine)
             .await
             .map_err(|e| format!("润色失败：{e}"))?,

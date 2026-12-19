@@ -16,9 +16,10 @@
  * 状态流由 Rust `hub-update` 驱动：capturing / empty / 捕获期 error 为
  * **轻提醒形态**（`notice: true`，整窗点穿、只画状态胶囊，不画圆环——
  * 空选区绝不弹一张无作用的圆环浮窗，0.5s 后 Rust 自动藏窗）；有选区才
- * 进 ready 展开圆环 → processing → done（改写类，稍后自动收起）/ result
- * （解释类，展示卡片；Rust 会把窗口放大到 `HUB_CARD_WINDOW_SIZE`，卡片
- * 撑满窗口内边距，长文案滚动而非截断）。
+ * 进 ready 展开圆环 → processing → done（润色改写直接替换，稍后自动收起）
+ * / result（解释说明与翻译预览：Rust 会把窗口放大到 `HUB_CARD_WINDOW_SIZE`，
+ * 卡片撑满窗口内边距，长文案滚动而非截断；翻译卡片提供「复制」与「插入」
+ * 两枚按钮，由用户确认后通过 `confirm_hub_translate_insert` 插入）。
  * 翻译扇区先弹目标语言选择器（本窗本地态，选定语言随
  * `run_selection_hub_action` 的 `targetLanguage` 透传），润色 / 解释直接执行。
  * 收起：点扇区外任意处 / 右键 / 结果卡片关闭按钮 / Windows 全局钩子的
@@ -46,6 +47,9 @@ type HubStatus = HubUpdatePayload['status']
 
 interface HubState {
   status: HubStatus
+  action: string
+  gen: number
+  confirmed: boolean
   dockEdge: HubDockEdge | null
   /** 环心相对窗口左上角的偏移（CSS px）；见 `HubUpdatePayload.ringCenter`。 */
   ringCenter: { x: number; y: number }
@@ -72,6 +76,9 @@ function toRingCenter(value: unknown): { x: number; y: number } {
 function readPayload(payload: HubUpdatePayload): HubState {
   return {
     status: payload.status ?? 'capturing',
+    action: typeof payload.action === 'string' ? payload.action : '',
+    gen: typeof payload.gen === 'number' && Number.isFinite(payload.gen) ? payload.gen : 0,
+    confirmed: payload.confirmed === true,
     dockEdge: toDockEdge(payload.dockEdge),
     ringCenter: toRingCenter(payload.ringCenter),
     preview: payload.preview ?? '',
@@ -197,6 +204,9 @@ export function Hub() {
   const { t } = useTranslation()
   const [state, setState] = useState<HubState>({
     status: 'capturing',
+    action: '',
+    gen: 0,
+    confirmed: false,
     dockEdge: null,
     ringCenter: { x: HUB_RING_CENTER, y: HUB_RING_CENTER },
     preview: '',
@@ -205,6 +215,7 @@ export function Hub() {
     notice: true,
   })
   const [copied, setCopied] = useState(false)
+  const [inserting, setInserting] = useState(false)
   const copiedResetTimerRef = useRef(0)
   /** 翻译目标语言选择器（本窗本地态）：点「翻译」扇区先选语言，再执行。 */
   const [pickingLanguage, setPickingLanguage] = useState(false)
@@ -222,6 +233,11 @@ export function Hub() {
       setState(next)
       // 离开 ready（处理中 / 结果 / 轻提醒）即收起语言选择器，不残留到下一轮。
       if (next.status !== 'ready') setPickingLanguage(false)
+      if (next.status !== 'result') {
+        setInserting(false)
+        setCopied(false)
+        window.clearTimeout(copiedResetTimerRef.current)
+      }
     })
     return () => {
       unsub()
@@ -235,9 +251,11 @@ export function Hub() {
   // capturing / empty / processing / done / result 只读。
   const interactive = state.status === 'ready' && !pickingLanguage
   const ringDimmed = state.status === 'processing' || state.status === 'done'
-  // 轻提醒 / 语言选择 / 结果卡片：不画圆环（轻提醒只留状态胶囊，结果卡片
-  // 即内容本身）。
-  const showRing = state.status !== 'result' && !state.notice && !pickingLanguage
+  const isConfirmedDone = state.status === 'done' && state.confirmed
+  const isTranslateResult = state.status === 'result' && state.action === 'translate'
+  // 轻提醒 / 语言选择 / 结果卡片 / 确认插入完成态：不画圆环。
+  const showRing =
+    state.status !== 'result' && !isConfirmedDone && !state.notice && !pickingLanguage
 
   // 贴边判定：吸附态（config dockEdge）优先；未吸附但环心距窗口边不足外半径
   // （贴近屏幕边缘）由几何推导兜底——全环会被窗口裁缺，同样只展开半环。
@@ -292,6 +310,20 @@ export function Hub() {
       })
   }
 
+  const insertResult = (event: ReactMouseEvent) => {
+    event.stopPropagation()
+    if (!isTranslateResult || !state.gen || inserting) return
+    setInserting(true)
+    void window.electronAPI
+      .confirmHubTranslateInsert(state.gen)
+      .catch(() => {
+        toast.error(t('hub.insertFailed'))
+      })
+      .finally(() => {
+        setInserting(false)
+      })
+  }
+
   const statusText = (() => {
     switch (state.status) {
       case 'capturing':
@@ -302,7 +334,7 @@ export function Hub() {
       case 'processing':
         return t('hub.processing')
       case 'done':
-        return t('hub.done')
+        return isConfirmedDone ? t('hub.doneInserted') : t('hub.done')
       case 'error':
         return state.message || t('hub.error')
       default:
@@ -327,14 +359,14 @@ export function Hub() {
         close()
       }}
     >
-      {/* 浮动信息（top / bottom 自适应）：capturing / processing /
-          done / error 状态文字与 ready 选区预览。轻提醒（notice）形态下只画
-          这枚胶囊——空选区绝不弹圆环浮窗。环心偏上时翻到窗口下半——
-          窗口整只在屏内，文字换行而非截断，贴边也完整可读。 */}
+      {/* 浮动信息（top / bottom 自适应；确认插入完成态居中展示）：capturing /
+          processing / done / error 状态文字与 ready 选区预览。轻提醒（notice）形态下
+          只画这枚胶囊——空选区绝不弹圆环浮窗。环心偏上时翻到窗口下半——窗口整只
+          在屏内，文字换行而非截断，贴边也完整可读。 */}
       <div
         className={cn(
           'pointer-events-none absolute inset-x-0 flex justify-center px-4',
-          infoAtBottom ? 'bottom-4' : 'top-4',
+          isConfirmedDone ? 'top-1/2 -translate-y-1/2' : infoAtBottom ? 'bottom-4' : 'top-4',
         )}
       >
         {statusText && (
@@ -460,20 +492,30 @@ export function Hub() {
         </div>
       )}
 
-      {/* 解释类结果卡片：不动原文，只展示 + 复制。窗口已放大到
-          `HUB_CARD_WINDOW_SIZE`，卡片撑满内边距，正文 flex-1 滚动而非截断。 */}
+      {/* 结果卡片（解释说明 / 翻译预览）：窗口已放大到 `HUB_CARD_WINDOW_SIZE`，
+          卡片撑满内边距，正文 flex-1 滚动而非截断。翻译卡片提供「复制」与
+          「插入」两枚按钮，确认后再粘贴；解释说明保留 Markdown +「复制 / 关闭」。 */}
       {state.status === 'result' && (
         <div
           className="absolute inset-4 z-10 flex flex-col rounded-2xl bg-popover/92 p-4 text-popover-foreground shadow-xl ring-1 ring-border"
           onClick={(event) => event.stopPropagation()}
         >
-          <div className="text-xs font-medium">{t('hub.explainTitle')}</div>
-          {/* 解释结果按 Markdown 排版渲染（标题 / 列表 / 代码 / 表格），
-              正文 flex-1 滚动，不截断。 */}
-          <div className="mt-2 flex-1 overflow-y-auto break-words text-[12px] leading-relaxed text-foreground/85">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-              {state.result}
-            </ReactMarkdown>
+          <div className="text-xs font-medium">
+            {isTranslateResult ? t('hub.translateTitle') : t('hub.explainTitle')}
+          </div>
+          <div
+            className={cn(
+              'mt-2 flex-1 overflow-y-auto break-words text-[12px] leading-relaxed text-foreground/85',
+              isTranslateResult && 'whitespace-pre-wrap',
+            )}
+          >
+            {isTranslateResult ? (
+              state.result
+            ) : (
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                {state.result}
+              </ReactMarkdown>
+            )}
           </div>
           <div className="mt-3 flex shrink-0 justify-end gap-2">
             <button
@@ -483,13 +525,24 @@ export function Hub() {
             >
               {copied ? t('hub.copied') : t('hub.copy')}
             </button>
-            <button
-              type="button"
-              className="rounded-full bg-primary px-3 py-1 text-[11px] text-primary-foreground transition-opacity hover:opacity-90"
-              onClick={close}
-            >
-              {t('hub.close')}
-            </button>
+            {isTranslateResult ? (
+              <button
+                type="button"
+                disabled={inserting}
+                className="rounded-full bg-primary px-3 py-1 text-[11px] text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
+                onClick={insertResult}
+              >
+                {inserting ? t('hub.inserting') : t('hub.insert')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="rounded-full bg-primary px-3 py-1 text-[11px] text-primary-foreground transition-opacity hover:opacity-90"
+                onClick={close}
+              >
+                {t('hub.close')}
+              </button>
+            )}
           </div>
         </div>
       )}

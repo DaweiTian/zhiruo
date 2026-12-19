@@ -304,6 +304,7 @@ pub fn run() {
             commands::open_selection_hub,
             commands::close_selection_hub,
             commands::run_selection_hub_action,
+            commands::confirm_hub_translate_insert,
             commands::copy_text,
             commands::get_picker_data,
             commands::close_picker_panel,

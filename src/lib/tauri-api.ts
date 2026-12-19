@@ -66,6 +66,10 @@ export interface HubUpdatePayload {
   status: 'capturing' | 'empty' | 'ready' | 'processing' | 'done' | 'result' | 'error'
   /** 当前动作 id（processing / done / result 时携带）：`translate` / `polish` / `explain`。 */
   action?: string
+  /** 会话代际（Rust `open_gen`）：翻译结果卡片确认「插入」时带回给 Rust 校验。 */
+  gen?: number
+  /** 翻译确认插入成功（done 携带）：居中展示「已插入」提示，不闪圆环。 */
+  confirmed?: boolean
   /** 胶囊贴边；`null` / 缺省 = 自由悬浮（完整圆环）。 */
   dockEdge?: OverlayEdge | null
   /**
@@ -75,7 +79,7 @@ export interface HubUpdatePayload {
   ringCenter?: { x: number; y: number }
   /** 选区预览（ready 时携带，最多 80 字符）。 */
   preview?: string
-  /** 解释类结果文本（result 时携带）。 */
+  /** 解释说明 / 翻译预览结果文本（result 时携带）。 */
   result?: string
   /** 失败提示（error 时携带）。 */
   message?: string
@@ -331,6 +335,8 @@ export const tauriApi = {
   /** `targetLanguage` 仅翻译动作：hub 语言选择器选定的目标语言（可选）。 */
   runSelectionHubAction: (action: string, targetLanguage?: string) =>
     invoke('run_selection_hub_action', { action, targetLanguage: targetLanguage ?? null }),
+  /** Hub 翻译结果卡片确认「插入」：按代际把暂存译文注入当前焦点应用并收起卡片。 */
+  confirmHubTranslateInsert: (gen: number) => invoke<void>('confirm_hub_translate_insert', { gen }),
   copyText: (text: string) => invoke('copy_text', { text }),
   onHubUpdate: (cb: (payload: HubUpdatePayload) => void): Unsub => listenAsync('hub-update', cb),
 

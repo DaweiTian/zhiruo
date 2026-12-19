@@ -2522,6 +2522,12 @@ pub async fn run_selection_hub_action(
     Ok(())
 }
 
+/// Hub 翻译结果卡片确认「插入」：按代际把暂存译文注入当前焦点应用并收起卡片。
+#[tauri::command]
+pub async fn confirm_hub_translate_insert(app: AppHandle, gen: u64) -> Result<(), String> {
+    crate::hub::confirm_translate_insert(&app, gen).await
+}
+
 /// 结果卡片「复制」：把文本写进系统剪贴板。用户显式复制，**不**还原
 /// 旧剪贴板（与选区流水线的临时写入语义不同）。
 #[tauri::command]

@@ -53,160 +53,161 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   显白/灰矩形（叠桌面/他应用无此采样）；main：仅去 DWM 焦点框
   （`DWMWA_BORDER_COLOR=NONE`），
   **不加** `WS_EX_NOACTIVATE`，保留应用自绘 CSS 边框）；picker 另走
-  `harden_picker_window`（= overlay 硬化 + `disable_webview_browser_shortcuts`
-  ——WebView2 `ICoreWebView2Settings3::AreBrowserAcceleratorKeysEnabled=false`
-  关掉 Ctrl+F 查找栏 / Ctrl+P 打印 / F5 刷新 / F12 等浏览器级快捷键（编辑键
-  Ctrl+X/C/V/A/Z 照常），`IsZoomControlEnabled=false` 关缩放；翻转后补一次
-  `Reload()` 保证生效——官方样例注记设置要到下次导航才生效，读回旧值决定是否
-  翻转，每个 WebView 实例最多重载一次；**Reload 是异步导航，翻转触发它时必须
-  等落地再返回**——show 紧随其后时页面正在重载，`picker-update` 会被重置中的
-  页面吞掉（面板「闪一下就空」）；返回 `HardenOutcome`，WebView2 未就绪
-  （`NotReady`，窗口刚建）由 `harden_app_windows` 在窗口仍隐藏时延迟重试，
-  让设置在首开前就位、show 路径不再 Reload；面板自带搜索，绝不能弹 WebView
-  查找栏；macOS/Linux 空实现，由 `Picker.tsx` 页面级按键守卫兜住）。**主窗固定尺寸**：
-  1100×720、`resizable:false` + `maximizable:false`（`tauri.conf.json` 与
-  `build_main_window` 同步）——可调/最大化的窗口只会把居中布局拉散、只剩中间
-  一块内容；标题栏也因此只留最小化/关闭（无最大化按钮、双击拖拽区无动作）。
-  **隐藏 WebView 空闲回收**：`schedule_delayed_destroy`（代际 + 可见性双检）
-  ——主窗隐藏 5 分钟（`MAIN_DESTROY_DELAY`）销毁 WebView、下次打开重建。**面板
-  （picker/hub）自 0.19.8 起不空闲销毁**：面板窗口小（260×260 / 320×380）、
-  页面简单，常驻渲染进程约 30–50MB/个，省这点内存换来的却是销毁撞上 show 的
-  冷启动竞态（闪现即消失）；隐藏期 WebView2 **系统**回收由
-  `start_panel_keepalive` 的 2 分钟空 eval 兜住（`PANEL_KEEPALIVE_INTERVAL`），
-  面板始终是热的。**主窗蓝色焦点边框（0.5.5 实测第三条）**：
-  Win11 主窗获焦时 DWM 会重画系统强调色 1px 焦点边框——MSDN 明示 app「负责按状态变化（如窗口
-  激活）改边框色」，故**创建时设一次不够**，必须在**每次激活重申** `DWMWA_BORDER_COLOR=DWMWA_COLOR_NONE`
-  （= `0xFFFF_FFFE`；`DWMWA_COLOR_DEFAULT`=`0xFFFF_FFFF` 反而恢复强调色，勿用）。由 `lib.rs` 的
-  `Focused` 事件处理器对**获焦窗口**按其 label 重申 hardening（main→`harden_main_window`、
-  overlay/session→`harden_overlay_window`，均幂等且廉价）解决；overlay 与 session 因
-  `WS_EX_NOACTIVATE` 通常不获焦，同设仅为预防。**该分支只做硬化重申与 `focused` 插桩，绝不
-  再做任何几何变更**（0.5.9 删掉了原先在此的 `clear_capsule_ghost_titlebars` 幽灵清扫——它位移
-  可见胶囊窗，正是点按瞬间白条的来源；详见 windowing 条目「0.5.9 根因定案」）。该属性需 Win11 build 22000+，旧系统静默忽略——已加 HRESULT `< 0` 检查 +
-  `log::warn!` 便于诊断。**回归警示**：
-  `DWMWA_COLOR_NONE` 必须使用 windows-sys 导出的常量（= `0xFFFF_FFFE`，MSDN
-  DWMWINDOWATTRIBUTE）；早前手写错误字面量 `0x0100_0000` 被 DWM 当作 COLORREF，
-  边框被染成近黑色而非去除，令整项修复静默失效。**另注**：`DWMWA_*` 属性只需已启用的
-  `Win32_Graphics_Dwm` feature；**不复用** tao 建窗时的 `DwmEnableBlurBehindWindow`
-  空区域透明（`DWM_BLURBEHIND`/`CreateRectRgn` 需 `Win32_Graphics_Gdi`，当前未启用）；
-  `tauri.conf.json` 的 `noRedirectionBitmap` 在本版 Tauri 是**活配置**（0.5.7 核实更正：
-  `tauri-runtime-wry` 2.12.0 `lib.rs` 建窗链逐窗传 `config.no_redirection_bitmap`，落到
-  tao 0.37.1 的 `with_no_redirection_bitmap` → `WS_EX_NOREDIRECTIONBITMAP`；此前 README
-  记为「死配置」有误），且 tauri 官方文档把它列为**透明窗白闪**的官方规避手段
-  （`transparent()` / `no_redirection_bitmap()` 两处 doc 原文："can avoid the white flash
-  that may appear before the webview content is rendered when using a transparent
-  window"）；该字段只在 Windows 生效（mac/Linux 忽略）。**0.5.9 起 overlay + session 双胶囊窗
-  全部启用**（两处 `"noRedirectionBitmap": true`：先只在 session 试验、A/B 收敛后补齐 overlay）。
-  **A/B 实机收敛证据**：① session 窗带该标志 → 用户全部测试轮次多轮录音正常渲染，**从未**出现
-  白条 / 白闪 / 空白；② overlay 窗不带 → 实机截图显示待机胶囊（`按住说话`）正上方一条**常驻**
-  浅蓝白横条、条内左侧「芷若」文字，占据 420×96 窗的顶部区域（@1.5x 截图 ≈637×150，与窗几何
-  吻合）——即宿主窗口标题层的**幽灵标题栏本体**；③ 0.5.9-1 摘除 focus 路径的可见窗轻推后，该条
-  **由「一闪而过」转为「常驻」**（此前每次 Focused 的 1px 位移把它擦掉）——因果链闭合。
-  **结论：病灶 = 窗口 redirection bitmap 缓存了带标题栏的旧帧**，正是 #14831/#15490 里 tauri
-  维护者推荐 `noRedirectionBitmap` 的病类。**0.5.7 记录的 Sciter 反证（DComp 会影响 wry 的
-  WebView2 `WS_CHILD` 子窗合成）对本栈（WebView2 155 + wry 0.57）正式判定为「不成立 / 已证伪」**
-  ——实机证据（155 + 双窗带标志渲染完全正常）胜过论坛间接推断；wry 那段历史（#1513 传
-  `--enable-features=RemoveRedirectionBitmap` → #1525 崩溃 → **#1572 移除**）是**浏览器旗标
-  变体**的问题，与 `WS_EX_NOREDIRECTIONBITMAP` 窗口样式路径不同，同样不再作为否决依据。
-  **回退步骤**：删掉 `overlay` 与 `session` 条目各一行 `"noRedirectionBitmap": true`（其余不动）。
-  **失败判据（务必先看）**：若任一胶囊窗**内容空白 / 不渲染**，立即删掉该窗那一行并重建。
-  **全链插桩（默认静默，诊断时开启）**：`windowing::trace()` 把窗口操作追加进
-  `voice-key.log`（渲染层 `log` 命令写的同一个文件——注意 Rust `log::*` 走的是 stderr，
-  **不会**进这个文件，故不能用 `log::debug!` 代替），输出 `[win]` 行：session start 入口、
-  overlay/session show 全链（含「已可见短路」分支）、每次 ghost-nudge（带 label，只在隐藏态）、
-  `session hide` 的 park 坐标、`focused label=… focused=…`。**现受环境变量
-  `VOICEKEY_TRACE=1` 门控**：默认一行不写（函数与全部调用点保留勿删——白闪/白条/焦点
-  问题定案还靠它），诊断时设 `VOICEKEY_TRACE=1` 复现、再收 `voice-key.log`；正常运行
-  只留 WARN/ERROR（`lib.rs` 的 `env_logger` 默认 filter `warn`，info/debug 在宏层面静默），
-  插桩行无转写/凭据。另有启动来源检测 `AUTOSTART_LAUNCH_ARG` /
-  `has_autostart_arg` / `launched_by_autostart`（`--autostart` 标记常量与 argv 判定，
-  供 `lib.rs` 的 setup 与单实例回调分流，见 `lib.rs` 条目）。**WebView2 幽灵标题栏（0.5.4 残留白条的根因）**：样式剥离 + DWM 清理之后，胶囊
-  上方仍可能出现一条浅色横条（横条文字 = 页面 `<title>`，即「芷若」）、随胶囊拖动、并在窗口
-  激活 / 聚焦切换时出现、点胶囊（触发形变 = resize）或切走后又消失。它**不是窗口样式**
-  （`GWL_STYLE` 已无 `WS_CAPTION`，正是两轮样式剥离除不掉的原因），而是 **WebView2 运行时
-  144.x 回归**（tauri#14764 / WebView2Feedback#5492；Edge 146 起上游已修，未升级运行时的机器
-  仍在）。**0.5.9 实机更正**：用户机运行时 **155** 上该条**仍复现，且为「常驻」**（实机截图：
-  待机胶囊正上方一条浅蓝白横条、条内左侧「芷若」文字）——说明上游 146 的修复**未覆盖此变体**；
-  本栈最终解 = **双胶囊窗 `noRedirectionBitmap`**（窗口 redirection bitmap 不再缓存带标题栏的旧
-  帧，见上「A/B 实机收敛证据」），隐藏态轻推自此退化为对 144.x 老运行时的廉价兜底。**清除（masking）手段**是**改变窗口尺寸**：`clear_webview_ghost_titlebar` 对胶囊做一次
-  「高度 +1 再还原」的 1px 轻推 —— 带 `AtomicBool` 重入守卫（轻推会触发 `Resized`，若
-  `Resized` 处理器也轻推即死循环）。**0.5.9 起只在 `overlay_show` / `session_show`
-  （`show_overlay_window` / `show_session_window`）的「窗口仍隐藏」阶段调用，且 `overlay`
-  路径也已改成 `harden → position → 轻推（隐藏态）→ show → harden`**；**不再挂 `Focused`
-  事件**（见下「0.5.9 根因定案」）。**新不变量：任何情况下不得对【可见】胶囊窗做 bounds 位移。**
-  **0.5.9 根因定案（点按瞬间的「闪」＝我们自己造的；条本体仍在 155 上）**：主代理读本机 `voice-key.log`
-  的 `[win]` 插桩，时间戳严丝合缝——13:06:47.917 `focused label=overlay focused=true` →
-  `ghost-sweep (focus path)` → 13:06:47.918 `ghost-nudge label=overlay size=420x96`（**位移的是
-  可见的 overlay 窗**）→ 13:06:48.006 `session start: entry (HUD tap)`；另有 focus 事件风暴
-  （13:05:51.955–52.005 内 main/background/overlay 共 7 次 Focused，每次都对可见 overlay 轻推）
-  与单次点按共 3-4 次可见窗位移。**0.5.8 的 `WS_EX_NOACTIVATE`/`focusable:false` 挡的是「激活」，
-  挡不住 Focused 事件**（WebView2 子窗点击即取焦，tao 照样发 Focused）→ 于是 focus 路径上的
-  `clear_capsule_ghost_titlebars` 每事件位移一次可见窗，而 bounds 变化正是 WebView2 出白帧的
-  文档化触发面（WebView2Feedback#5607）；而它针对的幽灵标题栏在用户机 **155** 上**仍在**（见上
-  「0.5.9 实机更正」：条本体一直存在，只是每次 Focused 的位移把它擦掉才表现为「一闪」）——
-  **补丁本身成了闪烁病灶**（擦掉→闪；0.5.9-1 摘除后条转为常驻），最终由**双窗
-  `noRedirectionBitmap`** 从源头消除（redirection bitmap 不再缓存带标题栏的旧帧）。修法：删掉 `lib.rs` Focused 分支的
-  `clear_capsule_ghost_titlebars`（连带函数一并删除，零残留 dead code），overlay 显示路径的轻推
-  挪到 `show()` 之前，隐藏态调用保留（对 144.x 老运行时仍是廉价兜底，对 155 是无害 no-op）。
-  **0.5.8 根因定案（点击瞬间残留「芷若」白条的真正触发源）**：`WebviewWindow::show()` →
-  tao `WindowState::set_window_flags(VISIBLE)` → `apply_diff` 会**先整字覆写**
-  `SetWindowLongW(GWL_STYLE/GWL_EXSTYLE, to_window_styles())` **再** `ShowWindow(SW_SHOW)`；
-  而 tao 的 `to_window_styles` 只在窗口**不可聚焦**时才带 `WS_EX_NOACTIVATE`
-  （`if !flags.contains(FOCUSABLE)`），tauri 的 `focusable` 默认 `true` —— 于是每次 show 都把
-  `prevent_activation` 设的 `WS_EX_NOACTIVATE` **抹掉**，紧随其后的 `ShowWindow(SW_SHOW)`
-  便**真的激活了胶囊**。激活正是 #14764 文档化的幽灵触发面（"drag or focus change"），条上
-  文字取自页面 `<title>`；这也回答了「为什么偏偏在点击那一瞬间」——点击是唯一 show 胶囊的时刻
-  （`start_session_internal` → `session_show`；overlay 因 0.5.7 已可见短路而不 show）。0.5.6
-  用 show 后的轻推把它清掉（同一轻推也是 0.5.7 修掉的**白背景**帧来源），0.5.7 把轻推挪到
-  show 前 → 它原本负责清除的那条白条重新可见。**0.5.8 修法**：overlay/session 两窗
-  `"focusable": false`（`tauri.conf.json` + 两个重建 builder 的 `.focusable(false)` +
-  `harden_overlay_window` 内幂等 `set_focusable(false)` 断言），使 **tao 自己的样式永远带
-  `WS_EX_NOACTIVATE`** → show 不可能激活胶囊 → 幽灵无触发面，且**不需要任何 show 后几何变更**
-  （0.5.7 白闪修复与 0.5.4「手势/会话期间几何不可变」都不动）；轻推与 `Focused` 硬化自此降级
-  为兜底（保留）。顺带堵住潜在缺陷：会话启动不再把前台从用户正在听写的应用抢走。
-  **0.5.7 起 `show_overlay_window` 只在窗口「此前不可见」时才 show/硬化/轻推**（见
-  `commands.rs` 条目）：常驻待机胶囊本就一直可见，会话启动再跑一遍等于对可见透明窗做一次
-  无谓尺寸变化，正是白闪来源。另
-  `clear_dwm_window_backdrop` 的三个 `DwmSetWindowAttribute` 返回值由 `let _ =` 改为查
-  `HRESULT`、`< 0` 时 `log::warn!`（旧系统会静默拒绝 `DWMWA_SYSTEMBACKDROP_TYPE` 等新
-  属性），便于诊断。**白闪（0.5.6 引入、0.5.7 修复）**：轻推 = **可见透明窗上的尺寸变化**；
-  而透明窗一旦「表面被重建」（`hide()`/`show()`，或 bounds 变化），WebView2/DWM 可能在页面
-  内容就位前先呈现一帧，呈现的正是 WebView2 的 `DefaultBackgroundColor` —— 默认**白色**
-  （MSDN："renders this color when there is no web content loaded"）或窗口自身表面。于是 0.5.6
-  用轻推换掉了白条却换来白闪，三条时序都对得上：① 点胶囊 → `start_session_internal` 重跑
-  `overlay_show` 并对**已可见**的 overlay 轻推；② session 窗每次会话 `show()` 后紧跟一次轻推
-  （= 可见态 bounds 变更，WebView2Feedback#5607 文档化白帧）；③ session 窗 `hide()` 本身也会
-  闪（tauri#14515 "Creating a hidden transparent window results in a white flash when
-  displayed"）。0.5.7 三管齐下（**不动 `transparent`**，故 mac/Linux 透明不受影响）：
-  ① `show_overlay_window` 在窗口**已可见**时不再 show/硬化/轻推（见 `commands.rs` 条目）；
-  ② `show_session_window` 把轻推挪到 `show()` **之前**（定位 → 轻推 → show，隐藏态重绘不可见；
-  session 窗 `WS_EX_NOACTIVATE` 且不可拖拽，#14764 的两个触发面都不占，show 后轻推无可见职责）；
-  ③ `hide_session` 先挪屏外（`session_park_position`，按真实显示器布局并集右下角再外推 1000px，
-  非硬编码 -9999）再 `hide()`，隐藏帧物理不可见（tauri#14515 报告者实测配方）。另
-  `windowing::enable_transparent_webview_background` 在 `run()` 第一行设
-  `WEBVIEW2_DEFAULT_BACKGROUND_COLOR=00000000`（进程环境变量，WebView2 环境创建时读取一次）
-  把垫底层改成全透明——MSDN 明示**只走属性**（wry 的 `SetDefaultBackgroundColor`，建窗时已设
-  透明）"can still leave the app with a white flicker before the DefaultBackgroundColor
-  property takes effect. Setting the color via environment variable solves this issue."；
-  已存在的同名环境变量不覆盖（尊重外部覆盖）。主窗口隐藏到托盘后延迟 5 分
-  钟 `destroy()` 整个 main WebView 进程，5 分钟内重开则通过 generation 计数取消销毁；
-  `ensure_main_window` 幂等重建（label 仍为 `"main"`，尺寸/位置/decorations 与
-  `tauri.conf.json` 的 main 条目一致；**唯一刻意不同**：配置创建的主窗是隐藏的
-  （`"visible": false` 供自启静默），重建窗则直接可见——重建只发生在打开路径上、
-  紧跟 `show()`，见 `build_main_window` 注释），`open_main_window(app, route)` 为所有
-  打开路径（托盘 x2、settings 快捷键、`show_settings_window` 命令、手动启动 setup
-  分支、单实例回调）的安全入口：`route`（`/home` / `/settings`）在重建时烤进 URL
-  fragment、对已存活窗口用 `eval` 转向 hash，**托盘点击恒落主界面**（重建在工作线程执行，
-  避开 Windows 上 wry#583 主线程建窗死锁）。另有 `ensure_overlay_window`：悬浮胶囊
-  正常只 hide/show，但若某条关闭路径真的销毁了 overlay 窗口，它按 `tauri.conf.json`
-  的 overlay 条目同形幂等重建（同样只在工作线程调用），保证托盘"显示悬浮胶囊"永远
-  能把胶囊找回来。`ensure_session_window` 是会话胶囊（0.5.6 解耦新增的 `session`
-  窗，`tauri.conf.json` 参数与 overlay 条目完全同源、共用 `harden_overlay_window`
-  全套硬化）的同款兜底重建：会话窗正常只 hide/show，真被销毁后由会话启动路径在
-  工作线程按 `session` 条目同形重建，保证「会话启动总能让下方居中胶囊出现」。
-  `ensure_hub_window` 是选区快捷动作 hub 窗（`hub` 条目，260×260 正方形、其余
-  同源同硬化）的同款兜底重建：hub 正常只 hide/show（`hub::close_hub`），
-  CloseRequested 转隐藏、绝不销毁。
-  `harden_app_windows` 的 label 分支同步覆盖 session 与 hub（→ `harden_overlay_window`）。
+  `harden_picker_window`（显式保持 `set_focusable(true)`，仅做边框/DWM 过渡抑制
+  - `disable_webview_browser_shortcuts`——WebView2
+    `ICoreWebView2Settings3::AreBrowserAcceleratorKeysEnabled=false`
+    关掉 Ctrl+F 查找栏 / Ctrl+P 打印 / F5 刷新 / F12 等浏览器级快捷键（编辑键
+    Ctrl+X/C/V/A/Z 照常），`IsZoomControlEnabled=false` 关缩放；翻转后补一次
+    `Reload()` 保证生效——官方样例注记设置要到下次导航才生效，读回旧值决定是否
+    翻转，每个 WebView 实例最多重载一次；**Reload 是异步导航，翻转触发它时必须
+    等落地再返回**——show 紧随其后时页面正在重载，`picker-update` 会被重置中的
+    页面吞掉（面板「闪一下就空」）；返回 `HardenOutcome`，WebView2 未就绪
+    （`NotReady`，窗口刚建）由 `harden_app_windows` 在窗口仍隐藏时延迟重试，
+    让设置在首开前就位、show 路径不再 Reload；面板自带搜索，绝不能弹 WebView
+    查找栏；macOS/Linux 空实现，由 `Picker.tsx` 页面级按键守卫兜住）。**主窗固定尺寸**：
+    1100×720、`resizable:false` + `maximizable:false`（`tauri.conf.json` 与
+    `build_main_window` 同步）——可调/最大化的窗口只会把居中布局拉散、只剩中间
+    一块内容；标题栏也因此只留最小化/关闭（无最大化按钮、双击拖拽区无动作）。
+    **隐藏 WebView 空闲回收**：`schedule_delayed_destroy`（代际 + 可见性双检）
+    ——主窗隐藏 5 分钟（`MAIN_DESTROY_DELAY`）销毁 WebView、下次打开重建。**面板
+    （picker/hub）自 0.19.8 起不空闲销毁**：面板窗口小（260×260 / 320×380）、
+    页面简单，常驻渲染进程约 30–50MB/个，省这点内存换来的却是销毁撞上 show 的
+    冷启动竞态（闪现即消失）；隐藏期 WebView2 **系统**回收由
+    `start_panel_keepalive` 的 2 分钟空 eval 兜住（`PANEL_KEEPALIVE_INTERVAL`），
+    面板始终是热的。**主窗蓝色焦点边框（0.5.5 实测第三条）**：
+    Win11 主窗获焦时 DWM 会重画系统强调色 1px 焦点边框——MSDN 明示 app「负责按状态变化（如窗口
+    激活）改边框色」，故**创建时设一次不够**，必须在**每次激活重申** `DWMWA_BORDER_COLOR=DWMWA_COLOR_NONE`
+    （= `0xFFFF_FFFE`；`DWMWA_COLOR_DEFAULT`=`0xFFFF_FFFF` 反而恢复强调色，勿用）。由 `lib.rs` 的
+    `Focused` 事件处理器对**获焦窗口**按其 label 重申 hardening（main→`harden_main_window`、
+    overlay/session→`harden_overlay_window`、picker→`harden_picker_frame`，均幂等且廉价）解决；overlay 与 session 因
+    `WS_EX_NOACTIVATE` 通常不获焦，同设仅为预防。**该分支只做硬化重申与 `focused` 插桩，绝不
+    再做任何几何变更**（0.5.9 删掉了原先在此的 `clear_capsule_ghost_titlebars` 幽灵清扫——它位移
+    可见胶囊窗，正是点按瞬间白条的来源；详见 windowing 条目「0.5.9 根因定案」）。该属性需 Win11 build 22000+，旧系统静默忽略——已加 HRESULT `< 0` 检查 +
+    `log::warn!` 便于诊断。**回归警示**：
+    `DWMWA_COLOR_NONE` 必须使用 windows-sys 导出的常量（= `0xFFFF_FFFE`，MSDN
+    DWMWINDOWATTRIBUTE）；早前手写错误字面量 `0x0100_0000` 被 DWM 当作 COLORREF，
+    边框被染成近黑色而非去除，令整项修复静默失效。**另注**：`DWMWA_*` 属性只需已启用的
+    `Win32_Graphics_Dwm` feature；**不复用** tao 建窗时的 `DwmEnableBlurBehindWindow`
+    空区域透明（`DWM_BLURBEHIND`/`CreateRectRgn` 需 `Win32_Graphics_Gdi`，当前未启用）；
+    `tauri.conf.json` 的 `noRedirectionBitmap` 在本版 Tauri 是**活配置**（0.5.7 核实更正：
+    `tauri-runtime-wry` 2.12.0 `lib.rs` 建窗链逐窗传 `config.no_redirection_bitmap`，落到
+    tao 0.37.1 的 `with_no_redirection_bitmap` → `WS_EX_NOREDIRECTIONBITMAP`；此前 README
+    记为「死配置」有误），且 tauri 官方文档把它列为**透明窗白闪**的官方规避手段
+    （`transparent()` / `no_redirection_bitmap()` 两处 doc 原文："can avoid the white flash
+    that may appear before the webview content is rendered when using a transparent
+    window"）；该字段只在 Windows 生效（mac/Linux 忽略）。**0.5.9 起 overlay + session 双胶囊窗
+    全部启用**（两处 `"noRedirectionBitmap": true`：先只在 session 试验、A/B 收敛后补齐 overlay）。
+    **A/B 实机收敛证据**：① session 窗带该标志 → 用户全部测试轮次多轮录音正常渲染，**从未**出现
+    白条 / 白闪 / 空白；② overlay 窗不带 → 实机截图显示待机胶囊（`按住说话`）正上方一条**常驻**
+    浅蓝白横条、条内左侧「芷若」文字，占据 420×96 窗的顶部区域（@1.5x 截图 ≈637×150，与窗几何
+    吻合）——即宿主窗口标题层的**幽灵标题栏本体**；③ 0.5.9-1 摘除 focus 路径的可见窗轻推后，该条
+    **由「一闪而过」转为「常驻」**（此前每次 Focused 的 1px 位移把它擦掉）——因果链闭合。
+    **结论：病灶 = 窗口 redirection bitmap 缓存了带标题栏的旧帧**，正是 #14831/#15490 里 tauri
+    维护者推荐 `noRedirectionBitmap` 的病类。**0.5.7 记录的 Sciter 反证（DComp 会影响 wry 的
+    WebView2 `WS_CHILD` 子窗合成）对本栈（WebView2 155 + wry 0.57）正式判定为「不成立 / 已证伪」**
+    ——实机证据（155 + 双窗带标志渲染完全正常）胜过论坛间接推断；wry 那段历史（#1513 传
+    `--enable-features=RemoveRedirectionBitmap` → #1525 崩溃 → **#1572 移除**）是**浏览器旗标
+    变体**的问题，与 `WS_EX_NOREDIRECTIONBITMAP` 窗口样式路径不同，同样不再作为否决依据。
+    **回退步骤**：删掉 `overlay` 与 `session` 条目各一行 `"noRedirectionBitmap": true`（其余不动）。
+    **失败判据（务必先看）**：若任一胶囊窗**内容空白 / 不渲染**，立即删掉该窗那一行并重建。
+    **全链插桩（默认静默，诊断时开启）**：`windowing::trace()` 把窗口操作追加进
+    `voice-key.log`（渲染层 `log` 命令写的同一个文件——注意 Rust `log::*` 走的是 stderr，
+    **不会**进这个文件，故不能用 `log::debug!` 代替），输出 `[win]` 行：session start 入口、
+    overlay/session show 全链（含「已可见短路」分支）、每次 ghost-nudge（带 label，只在隐藏态）、
+    `session hide` 的 park 坐标、`focused label=… focused=…`。**现受环境变量
+    `VOICEKEY_TRACE=1` 门控**：默认一行不写（函数与全部调用点保留勿删——白闪/白条/焦点
+    问题定案还靠它），诊断时设 `VOICEKEY_TRACE=1` 复现、再收 `voice-key.log`；正常运行
+    只留 WARN/ERROR（`lib.rs` 的 `env_logger` 默认 filter `warn`，info/debug 在宏层面静默），
+    插桩行无转写/凭据。另有启动来源检测 `AUTOSTART_LAUNCH_ARG` /
+    `has_autostart_arg` / `launched_by_autostart`（`--autostart` 标记常量与 argv 判定，
+    供 `lib.rs` 的 setup 与单实例回调分流，见 `lib.rs` 条目）。**WebView2 幽灵标题栏（0.5.4 残留白条的根因）**：样式剥离 + DWM 清理之后，胶囊
+    上方仍可能出现一条浅色横条（横条文字 = 页面 `<title>`，即「芷若」）、随胶囊拖动、并在窗口
+    激活 / 聚焦切换时出现、点胶囊（触发形变 = resize）或切走后又消失。它**不是窗口样式**
+    （`GWL_STYLE` 已无 `WS_CAPTION`，正是两轮样式剥离除不掉的原因），而是 **WebView2 运行时
+    144.x 回归**（tauri#14764 / WebView2Feedback#5492；Edge 146 起上游已修，未升级运行时的机器
+    仍在）。**0.5.9 实机更正**：用户机运行时 **155** 上该条**仍复现，且为「常驻」**（实机截图：
+    待机胶囊正上方一条浅蓝白横条、条内左侧「芷若」文字）——说明上游 146 的修复**未覆盖此变体**；
+    本栈最终解 = **双胶囊窗 `noRedirectionBitmap`**（窗口 redirection bitmap 不再缓存带标题栏的旧
+    帧，见上「A/B 实机收敛证据」），隐藏态轻推自此退化为对 144.x 老运行时的廉价兜底。**清除（masking）手段**是**改变窗口尺寸**：`clear_webview_ghost_titlebar` 对胶囊做一次
+    「高度 +1 再还原」的 1px 轻推 —— 带 `AtomicBool` 重入守卫（轻推会触发 `Resized`，若
+    `Resized` 处理器也轻推即死循环）。**0.5.9 起只在 `overlay_show` / `session_show`
+    （`show_overlay_window` / `show_session_window`）的「窗口仍隐藏」阶段调用，且 `overlay`
+    路径也已改成 `harden → position → 轻推（隐藏态）→ show → harden`**；**不再挂 `Focused`
+    事件**（见下「0.5.9 根因定案」）。**新不变量：任何情况下不得对【可见】胶囊窗做 bounds 位移。**
+    **0.5.9 根因定案（点按瞬间的「闪」＝我们自己造的；条本体仍在 155 上）**：主代理读本机 `voice-key.log`
+    的 `[win]` 插桩，时间戳严丝合缝——13:06:47.917 `focused label=overlay focused=true` →
+    `ghost-sweep (focus path)` → 13:06:47.918 `ghost-nudge label=overlay size=420x96`（**位移的是
+    可见的 overlay 窗**）→ 13:06:48.006 `session start: entry (HUD tap)`；另有 focus 事件风暴
+    （13:05:51.955–52.005 内 main/background/overlay 共 7 次 Focused，每次都对可见 overlay 轻推）
+    与单次点按共 3-4 次可见窗位移。**0.5.8 的 `WS_EX_NOACTIVATE`/`focusable:false` 挡的是「激活」，
+    挡不住 Focused 事件**（WebView2 子窗点击即取焦，tao 照样发 Focused）→ 于是 focus 路径上的
+    `clear_capsule_ghost_titlebars` 每事件位移一次可见窗，而 bounds 变化正是 WebView2 出白帧的
+    文档化触发面（WebView2Feedback#5607）；而它针对的幽灵标题栏在用户机 **155** 上**仍在**（见上
+    「0.5.9 实机更正」：条本体一直存在，只是每次 Focused 的位移把它擦掉才表现为「一闪」）——
+    **补丁本身成了闪烁病灶**（擦掉→闪；0.5.9-1 摘除后条转为常驻），最终由**双窗
+    `noRedirectionBitmap`** 从源头消除（redirection bitmap 不再缓存带标题栏的旧帧）。修法：删掉 `lib.rs` Focused 分支的
+    `clear_capsule_ghost_titlebars`（连带函数一并删除，零残留 dead code），overlay 显示路径的轻推
+    挪到 `show()` 之前，隐藏态调用保留（对 144.x 老运行时仍是廉价兜底，对 155 是无害 no-op）。
+    **0.5.8 根因定案（点击瞬间残留「芷若」白条的真正触发源）**：`WebviewWindow::show()` →
+    tao `WindowState::set_window_flags(VISIBLE)` → `apply_diff` 会**先整字覆写**
+    `SetWindowLongW(GWL_STYLE/GWL_EXSTYLE, to_window_styles())` **再** `ShowWindow(SW_SHOW)`；
+    而 tao 的 `to_window_styles` 只在窗口**不可聚焦**时才带 `WS_EX_NOACTIVATE`
+    （`if !flags.contains(FOCUSABLE)`），tauri 的 `focusable` 默认 `true` —— 于是每次 show 都把
+    `prevent_activation` 设的 `WS_EX_NOACTIVATE` **抹掉**，紧随其后的 `ShowWindow(SW_SHOW)`
+    便**真的激活了胶囊**。激活正是 #14764 文档化的幽灵触发面（"drag or focus change"），条上
+    文字取自页面 `<title>`；这也回答了「为什么偏偏在点击那一瞬间」——点击是唯一 show 胶囊的时刻
+    （`start_session_internal` → `session_show`；overlay 因 0.5.7 已可见短路而不 show）。0.5.6
+    用 show 后的轻推把它清掉（同一轻推也是 0.5.7 修掉的**白背景**帧来源），0.5.7 把轻推挪到
+    show 前 → 它原本负责清除的那条白条重新可见。**0.5.8 修法**：overlay/session 两窗
+    `"focusable": false`（`tauri.conf.json` + 两个重建 builder 的 `.focusable(false)` +
+    `harden_overlay_window` 内幂等 `set_focusable(false)` 断言），使 **tao 自己的样式永远带
+    `WS_EX_NOACTIVATE`** → show 不可能激活胶囊 → 幽灵无触发面，且**不需要任何 show 后几何变更**
+    （0.5.7 白闪修复与 0.5.4「手势/会话期间几何不可变」都不动）；轻推与 `Focused` 硬化自此降级
+    为兜底（保留）。顺带堵住潜在缺陷：会话启动不再把前台从用户正在听写的应用抢走。
+    **0.5.7 起 `show_overlay_window` 只在窗口「此前不可见」时才 show/硬化/轻推**（见
+    `commands.rs` 条目）：常驻待机胶囊本就一直可见，会话启动再跑一遍等于对可见透明窗做一次
+    无谓尺寸变化，正是白闪来源。另
+    `clear_dwm_window_backdrop` 的三个 `DwmSetWindowAttribute` 返回值由 `let _ =` 改为查
+    `HRESULT`、`< 0` 时 `log::warn!`（旧系统会静默拒绝 `DWMWA_SYSTEMBACKDROP_TYPE` 等新
+    属性），便于诊断。**白闪（0.5.6 引入、0.5.7 修复）**：轻推 = **可见透明窗上的尺寸变化**；
+    而透明窗一旦「表面被重建」（`hide()`/`show()`，或 bounds 变化），WebView2/DWM 可能在页面
+    内容就位前先呈现一帧，呈现的正是 WebView2 的 `DefaultBackgroundColor` —— 默认**白色**
+    （MSDN："renders this color when there is no web content loaded"）或窗口自身表面。于是 0.5.6
+    用轻推换掉了白条却换来白闪，三条时序都对得上：① 点胶囊 → `start_session_internal` 重跑
+    `overlay_show` 并对**已可见**的 overlay 轻推；② session 窗每次会话 `show()` 后紧跟一次轻推
+    （= 可见态 bounds 变更，WebView2Feedback#5607 文档化白帧）；③ session 窗 `hide()` 本身也会
+    闪（tauri#14515 "Creating a hidden transparent window results in a white flash when
+    displayed"）。0.5.7 三管齐下（**不动 `transparent`**，故 mac/Linux 透明不受影响）：
+    ① `show_overlay_window` 在窗口**已可见**时不再 show/硬化/轻推（见 `commands.rs` 条目）；
+    ② `show_session_window` 把轻推挪到 `show()` **之前**（定位 → 轻推 → show，隐藏态重绘不可见；
+    session 窗 `WS_EX_NOACTIVATE` 且不可拖拽，#14764 的两个触发面都不占，show 后轻推无可见职责）；
+    ③ `hide_session` 先挪屏外（`session_park_position`，按真实显示器布局并集右下角再外推 1000px，
+    非硬编码 -9999）再 `hide()`，隐藏帧物理不可见（tauri#14515 报告者实测配方）。另
+    `windowing::enable_transparent_webview_background` 在 `run()` 第一行设
+    `WEBVIEW2_DEFAULT_BACKGROUND_COLOR=00000000`（进程环境变量，WebView2 环境创建时读取一次）
+    把垫底层改成全透明——MSDN 明示**只走属性**（wry 的 `SetDefaultBackgroundColor`，建窗时已设
+    透明）"can still leave the app with a white flicker before the DefaultBackgroundColor
+    property takes effect. Setting the color via environment variable solves this issue."；
+    已存在的同名环境变量不覆盖（尊重外部覆盖）。主窗口隐藏到托盘后延迟 5 分
+    钟 `destroy()` 整个 main WebView 进程，5 分钟内重开则通过 generation 计数取消销毁；
+    `ensure_main_window` 幂等重建（label 仍为 `"main"`，尺寸/位置/decorations 与
+    `tauri.conf.json` 的 main 条目一致；**唯一刻意不同**：配置创建的主窗是隐藏的
+    （`"visible": false` 供自启静默），重建窗则直接可见——重建只发生在打开路径上、
+    紧跟 `show()`，见 `build_main_window` 注释），`open_main_window(app, route)` 为所有
+    打开路径（托盘 x2、settings 快捷键、`show_settings_window` 命令、手动启动 setup
+    分支、单实例回调）的安全入口：`route`（`/home` / `/settings`）在重建时烤进 URL
+    fragment、对已存活窗口用 `eval` 转向 hash，**托盘点击恒落主界面**（重建在工作线程执行，
+    避开 Windows 上 wry#583 主线程建窗死锁）。另有 `ensure_overlay_window`：悬浮胶囊
+    正常只 hide/show，但若某条关闭路径真的销毁了 overlay 窗口，它按 `tauri.conf.json`
+    的 overlay 条目同形幂等重建（同样只在工作线程调用），保证托盘"显示悬浮胶囊"永远
+    能把胶囊找回来。`ensure_session_window` 是会话胶囊（0.5.6 解耦新增的 `session`
+    窗，`tauri.conf.json` 参数与 overlay 条目完全同源、共用 `harden_overlay_window`
+    全套硬化）的同款兜底重建：会话窗正常只 hide/show，真被销毁后由会话启动路径在
+    工作线程按 `session` 条目同形重建，保证「会话启动总能让下方居中胶囊出现」。
+    `ensure_hub_window` 是选区快捷动作 hub 窗（`hub` 条目，260×260 正方形、其余
+    同源同硬化）的同款兜底重建：hub 正常只 hide/show（`hub::close_hub`），
+    CloseRequested 转隐藏、绝不销毁。
+    `harden_app_windows` 的 label 分支同步覆盖 session 与 hub（→ `harden_overlay_window`）。
 - `src/tray.rs` - **唯一**托盘来源（`tauri.conf.json` 不再配置 `app.trayIcon`，
   否则会出现两个图标）。右键菜单：打开芷若 / 设置 / 开机自启
   （可勾选，纯 Rust 侧 enable/disable 并同步勾选态）/ 显示悬浮胶囊
@@ -533,21 +534,21 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   `1..=10080` 分钟，自动删条目及对应图片/缩略图并经 `picker-update` 刷新）；
   不进日志、不上传。save 后清孤儿图片文件。
 - `src/picker.rs` - 快速插入面板编排（鼠标侧键 X1/X2 唤出，label `picker`）：
-  开关语义 toggle、贴指针弹出（`OverlayFrame` 工作区夹取，约 320×380）、`picker-update`
-  事件下发常用词 + 最近剪贴板（show 后**延迟补发一次**——WebView2 渲染进程
-  空闲回收后冷启动重载会吞首发；挂载拉 `get_picker_data` 兜底首开竞态，
+  开关语义 toggle、贴指针弹出（`OverlayFrame` 工作区夹取，约 320×380）、窗口
+  隐藏时先推 `picker-update` 并短等 `picker_ready` 握手就绪再 `show()`（仅首包超时
+  或重建时 700ms 延迟补发一次；挂载拉 `get_picker_data` 兜底首开竞态，
   IPC 未就绪时重试）；落点
   `snippets | clipboard | both | hub`（X1/X2 各自配置；`hub` 不开本面板，
   `mouse.rs` 路由到选区 hub）。**面板宽度可调**：渲染层拖右缘把手走
   `set_picker_width`（`resize_picker_width` 夹取 240–720 且不顶出工作区右缘，
   `persist` 落盘 `picker.panelWidth`），打开一律按持久化宽度 `set_size` 再定位
   ——用户设置的大小跨开合/重启一直有效；高度固定 380。**键盘导航需要输入焦点**
-  （与 hub 的 non-focusable 相反）——插入前 `restore_foreground_if` 把焦点还给
-  先前应用（`AttachThreadInput` 挂输入队列解锁前台切换限制 + `SetForegroundWindow`
-  ——不产生按键；挂不动时才保底敲 Alt，Alt 会被前台应用吃到、金山文档会当
-  快捷键前缀），否则 Ctrl/V 会打进面板自己；
-  开/关 + 前台快照 + 落点由一把小锁（`PickerSession`）+ **代际守卫**罩住，
-  插入延迟期间的「点外收起→侧键重开」不会被陈旧收尾误伤。启动时独立线程
+  （与 hub 的 non-focusable 相反，`harden_picker_window` 保持 `focusable(true)` 不加 `WS_EX_NOACTIVATE`）——
+  插入前 `restore_foreground_if` 通过 RAII `ThreadInputAttach` **同时挂载当前前台线程与目标窗口线程**
+  解锁前台切换限制，配合 `BringWindowToTop` + `SetForegroundWindow` 与短轮询确认 `GetForegroundWindow() == prev_fg`
+  （不主动 `SetFocus` 以免抢走目标应用内部输入框焦点；挂不动时才保底敲 Alt 后重试），确认切回后才切穿透并粘贴，绝不把 Ctrl/V 打进面板自己；
+  开/关 + 前台快照（过滤自身句柄）+ 单次在途防重入（`begin_insert` / `cancel_insert`）+ 落点由一把小锁（`PickerSession`）+ **代际守卫**罩住，
+  插入延迟期间的「点外收起→侧键重开」不会被陈旧收尾误伤，`lib.rs` 全局 `CloseRequested` 同步拦截 `picker` 的 Alt+F4。启动时独立线程
   **预创建**面板窗口（隐藏），首次侧键按下不会被 WebView 创建堵住串行
   mouse worker（中键弹跳窗 / Disable 时序不容失真）。常用词双来源：
   `picker.userSnippets`（手动，100 条 × 256 字符；面板条目按钮可固定 / 删除，

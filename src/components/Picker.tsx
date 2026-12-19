@@ -23,13 +23,14 @@
  *   图片条目以缩略图呈现（`thumb` data URL），且不出「固定」按钮（图片变
  *   不了文本常用词）。
  *
- * 动效（`index.css` `picker-*` + 打开弹入用 WAAPI）：打开时卡片做**仅 transform**
- * 的轻微弹入（不透明度恒 1——窗口 show 先于 picker-update 到达，可见后再从
- * opacity 0 播必闪一帧，0.17.0 就栽在这）；页签切换才播方向滑入 + 条目错峰
+ * 动效（`index.css` `picker-*` + WAAPI）：窗口隐藏时先推数据完成布局测量，
+ * `pickerReady(gen)` 握手完成 `show()` 后卡片以 160ms 轻柔上浮淡入（收起由
+ * `picker-closing(gen)` 触发 110ms 淡出）；页签切换才播方向滑入 + 条目错峰
  * （`data-anim` 门禁）；均受 `prefers-reduced-motion` 门禁。
  *
- * 数据流：Rust `picker-update` 事件推送 + 挂载时 `getPickerData` 拉取兜底
- * （面板首开时事件可能先于监听器到达）。使用计数存 localStorage
+ * 数据流：Rust `picker-update` 事件推送 + 挂载时 `getPickerData` 拉取兜底。
+ * 仅新 `gen` 重置选中态 / 搜索 / 展开态；同代刷新（过期 / 固定 / 删除 / 兜底）
+ * 保留当前悬停选中项与滚动位置。使用计数存 localStorage
  * （`voicekey.picker.usage`，文本 → 次数），只影响排序，不过桥。
  */
 import {
@@ -63,6 +64,11 @@ import {
   subscribePickerViewport,
   toggleExpandedKey,
 } from '@/lib/picker-collapse'
+import {
+  buildClipboardItemKeys,
+  resolveSelectedIndex,
+  type PickerSelection,
+} from '@/lib/picker-selection'
 import { MAX_SNIPPET_LENGTH } from '@/shared/llm-config'
 import type { PickerClipboardEntry, PickerUpdatePayload } from '@/lib/tauri-api'
 
@@ -162,9 +168,11 @@ export function Picker() {
   const [activeTab, setActiveTab] = useState<PickerTab>('clipboard')
   /** 页签切换方向（`fwd` = 剪贴板 → 常用词），内容滑入方向跟着它。 */
   const [tabDir, setTabDir] = useState<'fwd' | 'back'>('fwd')
-  // 用户手动选择（键盘/鼠标）；null = 用页签首条。每次面板打开
-  // （picker-update 到达）重置回 null，跟随新落点。
-  const [touchedIndex, setTouchedIndex] = useState<number | null>(null)
+  // 用户手动选择（键盘/鼠标）；null = 用页签首条。仅在新代际打开、切页签或
+  // 搜索变更时重置回 null，同代数据更新（过期 / 删除 / 兜底）保留当前选中项。
+  const [selection, setSelection] = useState<PickerSelection | null>(null)
+  // 仅键盘导航（↑/↓/Home/End）递增，用于把选中项滚进可视区而不被数据刷新误拉回顶部。
+  const [scrollTick, setScrollTick] = useState(0)
   // 打开代际（Rust `open_gen`）：变化 = 面板重新弹出，触发卡片弹入（WAAPI）；
   // 同代内的更新（删除 / 固定触发的 picker-update）不重播。
   const [openGen, setOpenGen] = useState(0)
@@ -186,25 +194,40 @@ export function Picker() {
   const enterAnimRef = useRef<Animation | null>(null)
   const exitAnimRef = useRef<Animation | null>(null)
   const latestGenRef = useRef(0)
+  // 前端单次在途插入锁（新代际到来时复位）：防止 45ms 还焦/注入延迟内快速双击或连按 Enter 重复粘贴。
+  const insertingRef = useRef(false)
   // 最近一次已处理的打开代际：在事件回调里对比出「面板重新打开」，顺手清掉
-  // 上次的搜索（同代内的删除 / 固定更新不重置；放事件回调而不是 effect——
-  // effect 里同步 setState 是级联渲染）。
+  // 上次的搜索与选中态（同代内的过期 / 删除 / 固定更新不重置；放事件回调而
+  // 不是 effect——effect 里同步 setState 是级联渲染）。
   const lastGenRef = useRef<number | null>(null)
 
   const applyPayload = useCallback((payload: PickerUpdatePayload) => {
+    // 丢弃落后于当前代际的迟到载荷（例如挂载期 fetchData(0) 晚于 picker-update(1) 返回），
+    // 防止 openGen 被回退打断入场动画使面板停留在 opacity: 0。
+    const gen = payload.gen
+    if (typeof gen === 'number' && gen < latestGenRef.current) return
+
     const nextSnippets = Array.isArray(payload.snippets) ? payload.snippets : []
     const nextClipboard = Array.isArray(payload.clipboard) ? payload.clipboard : []
     setSnippets(nextSnippets)
     setClipboard(nextClipboard)
     setNow(Date.now())
-    setTouchedIndex(null)
+
+    const isNewGen = typeof gen !== 'number' || lastGenRef.current !== gen
+    if (!isNewGen) return
+
+    insertingRef.current = false
+    setSelection(null)
     setTabAnim(false)
+    setSearchOpen(false)
+    setQuery('')
+    setExpandedKey(null)
+    listRef.current?.scrollTo({ top: 0 })
     if (payload.focus) {
       const focus = toFocus(payload.focus)
       setActiveTab(tabForFocus(focus, nextSnippets.length, nextClipboard.length))
       setTabDir(focus === 'snippets' ? 'fwd' : 'back')
     }
-    const gen = payload.gen
     if (typeof gen === 'number') {
       if (gen > 0 && gen !== latestGenRef.current) {
         latestGenRef.current = gen
@@ -214,12 +237,7 @@ export function Picker() {
         enterAnimRef.current = null
       }
       setOpenGen((prev) => (prev === gen ? prev : gen))
-      if (lastGenRef.current !== gen) {
-        lastGenRef.current = gen
-        setSearchOpen(false)
-        setQuery('')
-        setExpandedKey(null)
-      }
+      lastGenRef.current = gen
     }
   }, [])
 
@@ -295,33 +313,32 @@ export function Picker() {
     [sortedSnippets],
   )
 
-  const clipboardItems = useMemo<FlatItem[]>(
-    () =>
-      clipboard.map((entry, index) => {
-        const hasText = entry.text !== ''
-        // `both`（图文双载荷）与旧宿主「kind 缺省但带 image」的宽容判定：
-        // 有正文走双载荷语义（正文插文本），无正文一律按纯图片（删除 / 插入
-        // 按文件名寻址，防 entryKey 落空串——0.19.2 审查 minor）。
-        const isBoth =
-          (entry.kind === 'both' || (entry.kind !== 'image' && Boolean(entry.image))) && hasText
-        const isImage = !isBoth && (entry.kind === 'image' || Boolean(entry.image))
-        return {
-          // 序号兜底唯一性：时间戳 + 前缀可能撞车（同毫秒、同前 24 字符）。
-          key: `clipboard:${index}:${entry.timestamp}`,
-          kind: 'clipboard' as const,
-          // 图片条目正文为空串：显示标签替身（缩略图才是主体）。
-          text: isImage ? t('picker.imageEntry') : entry.text,
-          // 有图条目（纯图 / 双载荷）按文件名寻址（= Rust `key()`），纯文按正文。
-          entryKey: isImage || isBoth ? (entry.image ?? '') : entry.text,
-          imageKey: entry.image,
-          thumb: entry.thumb,
-          isImage,
-          isBoth,
-          timeLabel: timeLabel(t, entry.timestamp, now),
-        }
-      }),
-    [clipboard, now, t],
-  )
+  const clipboardItems = useMemo<FlatItem[]>(() => {
+    const keys = buildClipboardItemKeys(clipboard)
+    return clipboard.map((entry, index) => {
+      const hasText = entry.text !== ''
+      // `both`（图文双载荷）与旧宿主「kind 缺省但带 image」的宽容判定：
+      // 有正文走双载荷语义（正文插文本），无正文一律按纯图片（删除 / 插入
+      // 按文件名寻址，防 entryKey 落空串——0.19.2 审查 minor）。
+      const isBoth =
+        (entry.kind === 'both' || (entry.kind !== 'image' && Boolean(entry.image))) && hasText
+      const isImage = !isBoth && (entry.kind === 'image' || Boolean(entry.image))
+      return {
+        // 稳定内容寻址 key（无数组下标）：同代过期 / 新增不触发整批行重挂载。
+        key: keys[index],
+        kind: 'clipboard' as const,
+        // 图片条目正文为空串：显示标签替身（缩略图才是主体）。
+        text: isImage ? t('picker.imageEntry') : entry.text,
+        // 有图条目（纯图 / 双载荷）按文件名寻址（= Rust `key()`），纯文按正文。
+        entryKey: isImage || isBoth ? (entry.image ?? '') : entry.text,
+        imageKey: entry.image,
+        thumb: entry.thumb,
+        isImage,
+        isBoth,
+        timeLabel: timeLabel(t, entry.timestamp, now),
+      }
+    })
+  }, [clipboard, now, t])
 
   const items = activeTab === 'clipboard' ? clipboardItems : snippetItems
   // 搜索过滤：大小写不敏感子串匹配（图片条目以「图片」标签参与匹配）。
@@ -330,9 +347,22 @@ export function Picker() {
     if (!queryKey) return items
     return items.filter((item) => item.text.toLowerCase().includes(queryKey))
   }, [items, queryKey])
-  // 用户手动移动（touchedIndex）后以手动值为准；列表收缩时夹取防越界。
-  const selectedIndex =
-    visibleItems.length === 0 ? 0 : Math.min(touchedIndex ?? 0, visibleItems.length - 1)
+  // 用户手动选择后跟随条目稳定 key，条目被删/过期时按上次下标就近夹取。
+  const selectedIndex = useMemo(
+    () => resolveSelectedIndex(visibleItems, selection),
+    [visibleItems, selection],
+  )
+
+  const selectAt = useCallback(
+    (index: number) => {
+      const item = visibleItems[index]
+      if (!item) return
+      setSelection((prev) =>
+        prev && prev.index === index && prev.key === item.key ? prev : { index, key: item.key },
+      )
+    },
+    [visibleItems],
+  )
 
   const switchTab = useCallback(
     (tab: PickerTab) => {
@@ -340,8 +370,9 @@ export function Picker() {
       setTabDir(tab === 'snippets' ? 'fwd' : 'back')
       setTabAnim(true)
       setActiveTab(tab)
-      setTouchedIndex(null)
+      setSelection(null)
       setExpandedKey(null)
+      listRef.current?.scrollTo({ top: 0 })
     },
     [activeTab],
   )
@@ -400,7 +431,9 @@ export function Picker() {
 
   const insert = useCallback(
     (item: FlatItem | undefined) => {
-      if (!item) return
+      if (!item || insertingRef.current) return
+      insertingRef.current = true
+      const targetGen = latestGenRef.current
       // Rust 侧注入成功才收起面板并计使用次数；失败保持打开可重试
       // （内容已留剪贴板）。使用计数只服务「常用词按最近使用排序」，
       // 剪贴板条目文本可能很长（单条上限 10KB），不做键。
@@ -415,6 +448,11 @@ export function Picker() {
         .catch(() => {
           toast.error(t('picker.insertFailed'))
         })
+        .finally(() => {
+          if (latestGenRef.current === targetGen) {
+            insertingRef.current = false
+          }
+        })
     },
     [t],
   )
@@ -423,10 +461,19 @@ export function Picker() {
   // 保持打开可重试。
   const insertImage = useCallback(
     (item: FlatItem) => {
-      if (!item.imageKey) return
-      void window.electronAPI.pickerInsertImage(item.imageKey).catch(() => {
-        toast.error(t('picker.insertFailed'))
-      })
+      if (!item.imageKey || insertingRef.current) return
+      insertingRef.current = true
+      const targetGen = latestGenRef.current
+      void window.electronAPI
+        .pickerInsertImage(item.imageKey)
+        .catch(() => {
+          toast.error(t('picker.insertFailed'))
+        })
+        .finally(() => {
+          if (latestGenRef.current === targetGen) {
+            insertingRef.current = false
+          }
+        })
     },
     [t],
   )
@@ -443,8 +490,9 @@ export function Picker() {
   const closeSearch = useCallback(() => {
     setSearchOpen(false)
     setQuery('')
-    setTouchedIndex(null)
+    setSelection(null)
     setExpandedKey(null)
+    listRef.current?.scrollTo({ top: 0 })
   }, [])
   const toggleSearch = useCallback(() => {
     if (searchOpen) closeSearch()
@@ -553,7 +601,9 @@ export function Picker() {
         if (inSearch) {
           if (query) {
             setQuery('')
-            setTouchedIndex(null)
+            setSelection(null)
+            setExpandedKey(null)
+            listRef.current?.scrollTo({ top: 0 })
           } else {
             closeSearch()
           }
@@ -572,21 +622,25 @@ export function Picker() {
       if (event.key === 'ArrowDown') {
         event.preventDefault()
         setExpandedKey(null)
-        setTouchedIndex(Math.min(selectedIndex + 1, visibleItems.length - 1))
+        selectAt(Math.min(selectedIndex + 1, visibleItems.length - 1))
+        setScrollTick((n) => n + 1)
       } else if (event.key === 'ArrowUp') {
         event.preventDefault()
         setExpandedKey(null)
-        setTouchedIndex(Math.max(selectedIndex - 1, 0))
+        selectAt(Math.max(selectedIndex - 1, 0))
+        setScrollTick((n) => n + 1)
       } else if (event.key === 'Home') {
         if (inSearch) return
         event.preventDefault()
         setExpandedKey(null)
-        setTouchedIndex(0)
+        selectAt(0)
+        setScrollTick((n) => n + 1)
       } else if (event.key === 'End') {
         if (inSearch) return
         event.preventDefault()
         setExpandedKey(null)
-        setTouchedIndex(visibleItems.length - 1)
+        selectAt(visibleItems.length - 1)
+        setScrollTick((n) => n + 1)
       } else if (event.key === 'Enter') {
         event.preventDefault()
         const item = visibleItems[Math.min(selectedIndex, visibleItems.length - 1)]
@@ -607,6 +661,7 @@ export function Picker() {
   }, [
     visibleItems,
     selectedIndex,
+    selectAt,
     insert,
     insertImage,
     remove,
@@ -619,13 +674,18 @@ export function Picker() {
     closeSearch,
   ])
 
-  // 选中项滚进可视区（单页签一个滚动容器）。
+  // 仅在键盘导航（↑/↓/Home/End）时把选中项滚进可视区；鼠标悬停与同代数据
+  // 刷新不强行拉扯滚动位置，避免浏览期间被拉回第一条。
   useEffect(() => {
+    if (scrollTick === 0) return
     const container = listRef.current
     if (!container) return
-    const selected = container.querySelector<HTMLElement>('[data-selected="true"]')
-    selected?.scrollIntoView({ block: 'nearest' })
-  }, [selectedIndex, visibleItems.length, activeTab])
+    const frameId = requestAnimationFrame(() => {
+      const selected = container.querySelector<HTMLElement>('[data-selected="true"]')
+      selected?.scrollIntoView({ block: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frameId)
+  }, [scrollTick])
 
   return (
     <div
@@ -714,8 +774,9 @@ export function Picker() {
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value)
-                  setTouchedIndex(null)
+                  setSelection(null)
                   setExpandedKey(null)
+                  listRef.current?.scrollTo({ top: 0 })
                 }}
                 placeholder={t('picker.searchPlaceholder')}
                 aria-label={t('picker.search')}
@@ -730,8 +791,9 @@ export function Picker() {
                   className="rounded p-0.5 text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
                   onClick={() => {
                     setQuery('')
-                    setTouchedIndex(null)
+                    setSelection(null)
                     setExpandedKey(null)
+                    listRef.current?.scrollTo({ top: 0 })
                     searchInputRef.current?.focus()
                   }}
                 >
@@ -774,7 +836,7 @@ export function Picker() {
                   expanded={expandedKey === item.key}
                   showTime={activeTab === 'clipboard'}
                   onPin={activeTab === 'clipboard' ? pin : undefined}
-                  onSelect={setTouchedIndex}
+                  onSelect={selectAt}
                   onToggleExpand={toggleExpand}
                   onOverflowChange={handleOverflowChange}
                   onInsert={insert}

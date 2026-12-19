@@ -121,6 +121,8 @@ pub fn run() {
                         // re-draw the blue DWM focus border on activation,
                         // exactly like the overlay bug before it.
                         windowing::harden_overlay_window(&win);
+                    } else if label == windowing::PICKER_WINDOW_LABEL {
+                        windowing::harden_picker_frame(&win);
                     }
                 }
                 // NOTE: the focus path used to run `clear_capsule_ghost_titlebars`
@@ -167,6 +169,13 @@ pub fn run() {
                     // hide (`hub::close_hub` clears the staged selection too).
                     api.prevent_close();
                     hub::close_hub(window.app_handle());
+                }
+            } else if window.label() == windowing::PICKER_WINDOW_LABEL {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    // picker 是可聚焦窗口，Alt+F4 走 WM_CLOSE；拦截销毁并收起，
+                    // 防止窗口被销毁但 PICKER_OPEN / SESSION 仍卡在开启态。
+                    api.prevent_close();
+                    picker::close_picker(window.app_handle());
                 }
             }
         })

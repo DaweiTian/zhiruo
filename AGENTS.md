@@ -87,7 +87,8 @@ voicekey/
     components/ui/   shadcn/ui primitives.
     layouts/         Main app shell.
     lib/             Renderer utilities, stats, logger, theme, hotkey helpers,
-                     hub-geometry.ts (hub fan geometry), tauri-api.ts (invoke/event bridge).
+                     hub-geometry.ts (hub fan geometry), picker-collapse.ts,
+                     picker-selection.ts, tauri-api.ts (invoke/event bridge).
     pages/           Home, Settings, and History routes.
     shared/          Types, constants, i18n resources, URL/host helpers
                      (shared with tests via vitest).

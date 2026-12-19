@@ -4,9 +4,9 @@
 //!
 //! 1. **Windows focus-frame hardening.** Windows 11 draws a 1px DWM border
 //!    around an activated borderless window. The HUD overlay must never get one
-//!    (`WS_EX_NOACTIVATE` + `DWMWA_BORDER_COLOR=NONE`), while the main window
-//!    only loses the system border (`DWMWA_BORDER_COLOR=NONE`) and stays
-//!    focusable. Because DWM redraws the accent focus border on every
+//!    (`WS_EX_NOACTIVATE` + `DWMWA_BORDER_COLOR=NONE`), while the main and
+//!    picker windows only lose the system border (`DWMWA_BORDER_COLOR=NONE`) and
+//!    stay focusable. Because DWM redraws the accent focus border on every
 //!    activation, the suppression is re-asserted from `lib.rs`'s `Focused`
 //!    handler, not only at window creation. The overlay *additionally* has its native caption / sizing-frame
 //!    window bits stripped (see [`strip_native_frame`]): tao builds every window
@@ -34,10 +34,9 @@
 //!    destroys the whole main WebView process to reclaim memory. Reopening
 //!    (tray menu / settings hotkey / IPC) rebuilds it on demand through
 //!    [`ensure_main_window`] with the same configuration. The picker / hub
-//!    panels use the same machinery for idle reclaim: [`ensure_picker_window`]
-//!    / [`ensure_hub_window`] arm a [`PANEL_DESTROY_DELAY`] timer on every
-//!    hand-out (generation-invalidated; a visible panel is never destroyed),
-//!    so a long-hidden panel's WebView is destroyed and rebuilt on next use.
+//!    panels stay warm (kept alive via [`start_panel_keepalive`], rebuilt on
+//!    demand through [`ensure_picker_window`] / [`ensure_hub_window`] if ever
+//!    destroyed) to avoid cold-start show races.
 //! 3. **HUD overlay rebuild.** The capsule window is normally only hidden and
 //!    shown (`commands::overlay_show` / `hide_overlay`), but if it ever gets
 //!    destroyed (a renderer close call, `core:window:allow-close`, before the
@@ -560,13 +559,23 @@ pub fn clear_webview_ghost_titlebar<R: tauri::Runtime>(window: &WebviewWindow<R>
 /// the declarative half; this assertion is the belt-and-braces that keeps the
 /// invariant no matter how the window was created.
 #[cfg(target_os = "windows")]
+fn harden_window_frame<R: tauri::Runtime>(window: &WebviewWindow<R>) {
+    suppress_focus_frame(window);
+    strip_native_frame(window);
+    clear_dwm_window_backdrop(window);
+}
+
+#[cfg(target_os = "windows")]
 pub fn harden_overlay_window<R: tauri::Runtime>(window: &WebviewWindow<R>) {
     // Idempotent: a no-op once tao's FOCUSABLE flag is already false.
     let _ = window.set_focusable(false);
     prevent_activation(window);
+    harden_window_frame(window);
+}
+
+#[cfg(target_os = "windows")]
+pub fn harden_picker_frame<R: tauri::Runtime>(window: &WebviewWindow<R>) {
     suppress_focus_frame(window);
-    strip_native_frame(window);
-    clear_dwm_window_backdrop(window);
 }
 
 /// Main-window hardening: strip only the DWM focus frame. The main window must
@@ -600,11 +609,18 @@ pub enum HardenOutcome {
     Failed,
 }
 
-/// Picker hardening: capsule 般的框/背景抑制，外加关掉 WebView2 浏览器快捷键
-/// ——面板自带搜索，绝不能让 WebView 的查找栏抢 Ctrl+F。Idempotent，配置建的
-/// 窗口（`harden_app_windows`）与重建路径共用。
+/// Picker hardening: 视觉边框 / DWM 过渡抑制（与胶囊共享），外加关掉 WebView2
+/// 浏览器快捷键——面板自带搜索，绝不能让 WebView 的查找栏抢 Ctrl+F。
+///
+/// 0.23.8 及以前曾直接复用 [`harden_overlay_window`]，误给 `picker` 设了
+/// `set_focusable(false)` + `WS_EX_NOACTIVATE`，与面板键盘导航所需的可聚焦
+/// 语义矛盾，并在 Windows 下扰乱窗口激活与还焦；现保持 `focusable(true)`。
 pub fn harden_picker_window<R: tauri::Runtime>(window: &WebviewWindow<R>) -> HardenOutcome {
-    harden_overlay_window(window);
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window.set_focusable(true);
+        harden_window_frame(window);
+    }
     disable_webview_browser_shortcuts(window)
 }
 
@@ -612,6 +628,9 @@ pub fn harden_picker_window<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Har
 /// there is nothing to do elsewhere.
 #[cfg(not(target_os = "windows"))]
 pub fn clear_webview_ghost_titlebar<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
+
+#[cfg(not(target_os = "windows"))]
+pub fn harden_picker_frame<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
 
 /// 关闭 WebView2 自带的浏览器级快捷键与缩放（快速插入面板用）。
 ///
@@ -815,9 +834,9 @@ pub fn harden_app_windows<R: tauri::Runtime>(app: &AppHandle<R>) {
             MAIN_WINDOW_LABEL => harden_main_window(&window),
             // The session capsule is the overlay's twin (same shape, same
             // no-activate / no-frame requirements), so it gets the same
-            // hardening pass. The picker is focusable (keyboard nav) and owns
-            // its own search UI, so it additionally kills the WebView2 browser
-            // shortcuts (Ctrl+F find bar etc.).
+            // hardening pass. The picker stays focusable (keyboard nav) and owns
+            // its own search UI, so it gets frame hardening + WebView2 browser
+            // shortcut suppression without `WS_EX_NOACTIVATE`.
             OVERLAY_WINDOW_LABEL | SESSION_WINDOW_LABEL | HUB_WINDOW_LABEL => {
                 harden_overlay_window(&window)
             }
@@ -1391,8 +1410,8 @@ pub fn ensure_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
 ///
 /// 与 hub 的关键差异：**可聚焦**（`focusable(true)`）——面板要方向键 +
 /// Enter 键盘速选，必须收键盘输入（hub 是纯点击面板所以 non-focusable）。
-/// 聚焦带来的 WebView2 ghost titlebar 由 `harden_overlay_window` 的
-/// `suppress_focus_frame` / `clear_webview_ghost_titlebar` 兜住。
+/// 聚焦后的焦点边框与 WebView2 ghost titlebar 由 [`harden_picker_window`]
+/// 抑制边框/DWM 兜住（不再附加 `WS_EX_NOACTIVATE`）。
 fn build_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     let window = tauri::WebviewWindowBuilder::new(
         app,

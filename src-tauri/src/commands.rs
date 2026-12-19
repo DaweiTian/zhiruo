@@ -2545,9 +2545,13 @@ pub fn get_picker_data() -> Value {
 }
 
 /// 收起面板（Esc / 点选后由渲染层调用；点外收起走 `mouse.rs` 钩子）。
+/// 改 `async` 避免 `restore_focus_if_picker` 里的 Win32 短等待阻塞主 UI 线程。
 #[tauri::command]
-pub fn close_picker_panel(app: AppHandle) -> Result<(), String> {
-    crate::picker::close_picker(&app);
+pub async fn close_picker_panel(app: AppHandle) -> Result<(), String> {
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::picker::close_picker(&app);
+    })
+    .await;
     Ok(())
 }
 
@@ -2604,21 +2608,51 @@ pub async fn picker_insert(app: AppHandle, text: String) -> Result<(), String> {
         return Err("插入内容过长。".to_string());
     }
     let gen = crate::picker::current_generation();
-    crate::picker::restore_foreground_if(gen);
-    // 等焦点稳定（还焦点是异步生效），与 translate 流水线的写后延迟同理。
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    if !crate::picker::begin_insert(gen) {
+        return Ok(());
+    }
+    let restored = tokio::task::spawn_blocking(move || crate::picker::restore_foreground_if(gen))
+        .await
+        .unwrap_or(false);
+    if !restored {
+        crate::picker::cancel_insert(gen);
+        if crate::picker::current_generation() != gen {
+            return Ok(());
+        }
+        return Err("无法切回目标窗口，请重试。".to_string());
+    }
+    // 等目标应用异步处理 WM_ACTIVATE 并恢复内部输入框焦点后再切穿透并注入。
+    tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+    if crate::picker::current_generation() != gen {
+        return Ok(());
+    }
+    // 确认代际仍匹配后立即切鼠标穿透，注入期间的新点击直达目标应用；若注入失败再恢复可重试。
+    if let Some(window) = app.get_webview_window(crate::windowing::PICKER_WINDOW_LABEL) {
+        let _ = window.set_ignore_cursor_events(true);
+    }
     let inject_mode = app
         .state::<AppState>()
         .config
         .load()
         .inject
         .mode;
-    match inject::inject_text_with_mode(&text, &inject_mode) {
+    let outcome = tokio::task::spawn_blocking(move || {
+        inject::inject_text_with_mode(&text, &inject_mode)
+    })
+    .await
+    .unwrap_or_else(|_| Err("注入任务异常中断。".to_string()));
+    match outcome {
         Ok(inject::InjectOutcome::Injected) => {}
         Ok(inject::InjectOutcome::Copied) => {
             crate::events::inject_fallback(&app, &serde_json::json!({ "reason": "copied" }));
         }
         Err(e) => {
+            crate::picker::cancel_insert(gen);
+            if crate::picker::current_generation() == gen {
+                if let Some(window) = app.get_webview_window(crate::windowing::PICKER_WINDOW_LABEL) {
+                    let _ = window.set_ignore_cursor_events(false);
+                }
+            }
             // 失败不收起面板（可重试）；日志只记原因，不记内容。
             log::warn!("picker: inject failed: {e}");
             return Err(e);
@@ -2634,12 +2668,41 @@ pub async fn picker_insert(app: AppHandle, text: String) -> Result<(), String> {
 /// 全程代际守卫（同 [`picker_insert`]）。
 #[tauri::command]
 pub async fn picker_insert_image(app: AppHandle, key: String) -> Result<(), String> {
-    let img = crate::clipboard::load_entry_image(&key)?;
+    let img = tokio::task::spawn_blocking(move || crate::clipboard::load_entry_image(&key))
+        .await
+        .unwrap_or_else(|_| Err("读取剪贴板图片异常中断。".to_string()))?;
     let gen = crate::picker::current_generation();
-    crate::picker::restore_foreground_if(gen);
-    // 等焦点稳定（还焦点是异步生效），与 translate 流水线的写后延迟同理。
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    if let Err(e) = inject::paste_image(&img) {
+    if !crate::picker::begin_insert(gen) {
+        return Ok(());
+    }
+    let restored = tokio::task::spawn_blocking(move || crate::picker::restore_foreground_if(gen))
+        .await
+        .unwrap_or(false);
+    if !restored {
+        crate::picker::cancel_insert(gen);
+        if crate::picker::current_generation() != gen {
+            return Ok(());
+        }
+        return Err("无法切回目标窗口，请重试。".to_string());
+    }
+    // 等目标应用异步处理 WM_ACTIVATE 并恢复内部输入框焦点后再切穿透并粘贴。
+    tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+    if crate::picker::current_generation() != gen {
+        return Ok(());
+    }
+    if let Some(window) = app.get_webview_window(crate::windowing::PICKER_WINDOW_LABEL) {
+        let _ = window.set_ignore_cursor_events(true);
+    }
+    let outcome = tokio::task::spawn_blocking(move || inject::paste_image(&img))
+        .await
+        .unwrap_or_else(|_| Err("粘贴任务异常中断。".to_string()));
+    if let Err(e) = outcome {
+        crate::picker::cancel_insert(gen);
+        if crate::picker::current_generation() == gen {
+            if let Some(window) = app.get_webview_window(crate::windowing::PICKER_WINDOW_LABEL) {
+                let _ = window.set_ignore_cursor_events(false);
+            }
+        }
         // 失败不收起面板（可重试）；日志只记原因，不记内容。
         log::warn!("picker: image inject failed: {e}");
         return Err(e);

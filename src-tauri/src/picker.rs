@@ -192,6 +192,8 @@ struct PickerSession {
     open_gen: u64,
     /// 打开面板前的前台窗口（`hwnd`，Windows）；插入前还焦点用。0 = 未知。
     prev_foreground: isize,
+    /// 当前正在执行插入的代际（单次在途防重入，0 = 空闲）；注入失败或关闭时释放。
+    inserting_gen: u64,
     /// 最近一次打开的落点（`get_picker_data` 兜底：`picker-update` 可能
     /// 先于渲染层监听器到达——面板首开时 React 还没挂载）。
     focus: PickerFocus,
@@ -200,6 +202,7 @@ struct PickerSession {
 static SESSION: Mutex<PickerSession> = Mutex::new(PickerSession {
     open_gen: 0,
     prev_foreground: 0,
+    inserting_gen: 0,
     focus: PickerFocus::Both,
 });
 
@@ -274,19 +277,22 @@ pub fn toggle<R: Runtime>(app: &AppHandle<R>, button: u8, cursor: (i32, i32)) {
 /// 只在 `mouse.rs` 的串行 worker 上调用（toggle 的 FIFO 语义靠它保证）；
 /// 重活（WebView 首次建窗）已由启动预热兜底（`lib.rs`），此处只剩轻操作。
 pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (i32, i32)) {
-    let gen = {
+    let (gen, initial_fg) = {
         let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
         if session.open_gen != 0 {
             return;
         }
+        let fg = current_foreground();
         session.open_gen = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
-        session.prev_foreground = current_foreground();
+        session.prev_foreground = fg;
+        session.inserting_gen = 0;
         session.focus = focus;
         // 置位在 show 之前：建窗 / 定位期间的点外点击也要能走到收起路径。
         PICKER_OPEN.store(true, Ordering::SeqCst);
-        session.open_gen
+        (session.open_gen, fg)
     };
 
+    let mut needs_fallback = false;
     let mut window = match crate::windowing::ensure_picker_window(app) {
         Some(window) => window,
         None => {
@@ -296,6 +302,14 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
             return;
         }
     };
+    // 若上次关闭未能切走前台且在淡出窗内重开，绝不把 picker 自身记为 prev_foreground。
+    let picker_hwnd = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
+    if picker_hwnd != 0 && initial_fg == picker_hwnd {
+        let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
+        if session.open_gen == gen && session.prev_foreground == picker_hwnd {
+            session.prev_foreground = 0;
+        }
+    }
     // 宽度记忆：每次打开都按持久化的 `picker.panelWidth` 落位（拖拽调宽只
     // 改这一份），保证用户设置的大小一直有效。
     let width = app
@@ -311,6 +325,7 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
             rollback_open(gen);
             return;
         };
+        needs_fallback = true;
         let _ = rebuilt.set_ignore_cursor_events(false);
         if prepare_picker_window(app, &rebuilt, width, anchor).is_err() {
             rollback_open(gen);
@@ -323,7 +338,7 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
     READY_GATE.on_open_start();
     let payload = picker_payload(focus, gen);
     crate::events::picker_update(app, &payload);
-    READY_GATE.wait_ready_or_cancelled(
+    let ready_in_time = READY_GATE.wait_ready_or_cancelled(
         gen,
         || current_generation() != gen,
         Duration::from_millis(PICKER_READY_TIMEOUT_MS),
@@ -336,8 +351,9 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
         return;
     }
 
+    needs_fallback = needs_fallback || !ready_in_time;
     if window.show().is_err() {
-        // 极小概率竞态：空闲销毁恰好撞上本次打开（show 落在销毁之后）。
+        // 极小概率竞态：窗口句柄状态异常撞上本次打开（show 落在异常之后）。
         // 重建后整套落位再试一次，仍失败才回滚放弃。
         log::warn!("picker: show failed; rebuilding once and retrying");
         let Some(rebuilt) = crate::windowing::ensure_picker_window(app) else {
@@ -354,6 +370,7 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
         // 重试成功必须换绑新句柄：旧的已销毁，后续 set_focus / 竞态复查
         // hide 拿旧句柄会静默失败（丢键盘导航、留幽灵面板）。
         window = rebuilt;
+        needs_fallback = true;
         crate::events::picker_update(app, &payload);
     }
     // 键盘导航需要输入焦点（hub 是纯点击面板所以 non-focusable，这里相反）。
@@ -367,18 +384,18 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
         return;
     }
 
-    // 页面可能正在冷启动重载（本路径的 Reload / WebView2 渲染进程空闲回收
-    // 后的重建——闲置几分钟按侧键必踩）：首发会被重置中的页面吞掉，面板
-    // 表现为「闪一下就空」。延迟补发一次，仅当代际仍匹配（用户已收起 / 已
-    // 重开的新会话不追打）。
-    let app2 = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        if current_generation() == gen {
-            let payload = current_payload(Some(focus));
-            crate::events::picker_update(&app2, &payload);
-        }
-    });
+    // 仅在首包等待超时（冷启动重载 / WebView2 渲染进程刚重建）或 show 重建时，
+    // 700ms 后延迟补发一次，仅当代际仍匹配才发；正常热窗口已握手就绪，不再多发。
+    if needs_fallback {
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            if current_generation() == gen {
+                let payload = current_payload(Some(focus));
+                crate::events::picker_update(&app2, &payload);
+            }
+        });
+    }
 }
 
 /// 渲染层完成新代际面板渲染与布局测量后的确认入口（`commands::picker_ready` 调用）。
@@ -402,9 +419,8 @@ pub(crate) fn ack_ready(gen: u64) {
     );
 }
 
-/// 定位 + 硬化 + 复位鼠标交互（窗口保持隐藏，待渲染层就绪后再 show）。
-/// 硬化走 [`crate::windowing::harden_picker_window`]（含 WebView2 浏览器
-/// 快捷键关闭），与 `ensure_picker_window` 同一套，不漏关 Ctrl+F。
+/// 定位（窗口保持隐藏，待渲染层就绪后再 show）。硬化已由 `ensure_picker_window`
+/// 完成，此处不重复跑同步 COM 屏障。
 fn prepare_picker_window<R: Runtime>(
     app: &AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
@@ -413,7 +429,6 @@ fn prepare_picker_window<R: Runtime>(
 ) -> tauri::Result<()> {
     let _ = window.set_size(tauri::LogicalSize::new(width, PICKER_WINDOW_H));
     place_picker_window(app, window, anchor);
-    crate::windowing::harden_picker_window(window);
     Ok(())
 }
 
@@ -423,6 +438,7 @@ fn rollback_open(gen: u64) {
     if session.open_gen == gen {
         session.open_gen = 0;
         session.prev_foreground = 0;
+        session.inserting_gen = 0;
         PICKER_OPEN.store(false, Ordering::SeqCst);
     }
     drop(session);
@@ -456,6 +472,7 @@ pub(crate) fn close_generation<R: Runtime>(app: &AppHandle<R>, want: Option<u64>
         let prev_fg = session.prev_foreground;
         session.open_gen = 0;
         session.prev_foreground = 0;
+        session.inserting_gen = 0;
         session.focus = PickerFocus::Both;
         PICKER_OPEN.store(false, Ordering::SeqCst);
         (closing_gen, prev_fg)
@@ -491,6 +508,27 @@ pub(crate) fn close_generation<R: Runtime>(app: &AppHandle<R>, want: Option<u64>
 /// 当前会话代际（0 = 关闭）。`picker_insert` 开场快照，收尾时条件收起用。
 pub(crate) fn current_generation() -> u64 {
     SESSION.lock().unwrap_or_else(PoisonError::into_inner).open_gen
+}
+
+/// 申请本代际的单次在途插入权：拒绝已关闭（`gen == 0`）、已换代与同代重入。
+pub(crate) fn begin_insert(gen: u64) -> bool {
+    if gen == 0 {
+        return false;
+    }
+    let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
+    if session.open_gen != gen || session.inserting_gen == gen {
+        return false;
+    }
+    session.inserting_gen = gen;
+    true
+}
+
+/// 释放本代际的插入占位（还焦或注入失败时调用，保留「失败可重试」契约）。
+pub(crate) fn cancel_insert(gen: u64) {
+    let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
+    if session.open_gen == gen && session.inserting_gen == gen {
+        session.inserting_gen = 0;
+    }
 }
 
 /// 面板数据：落点 + 打开代际 + 常用词 + 最近剪贴板（最新在前）。命令边界/
@@ -614,56 +652,175 @@ fn current_foreground() -> isize {
     0
 }
 
-/// 插入前把焦点还给先前应用——仅当会话仍是 `gen` 那一代（会话已被关掉 /
-/// 已换代时焦点已随 hide 归还，或者快照属于新一代，动它会把新会话的
-/// 还焦能力偷走）。Windows：先敲 Alt 解锁前台切换限制再 `SetForegroundWindow`。
-pub(crate) fn restore_foreground_if(gen: u64) {
+/// 插入前把焦点还给先前应用——仅当会话仍是 `gen` 那一代（拒绝 `gen == 0`；
+/// 会话已被关掉 / 已换代时返回 false，绝不误伤新会话）。返回是否已确认目标
+/// 窗口拿到前台且代际未漂移；瞬时失败时保留 `prev_foreground` 以便重试或 Esc 还焦。
+pub(crate) fn restore_foreground_if(gen: u64) -> bool {
+    if gen == 0 {
+        return false;
+    }
     let hwnd = {
-        let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
         if session.open_gen != gen {
-            return;
+            return false;
         }
-        let value = session.prev_foreground;
-        session.prev_foreground = 0;
-        value
+        session.prev_foreground
     };
-    restore_foreground_hwnd(hwnd);
+    let ok = restore_foreground_hwnd(hwnd);
+    let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
+    if session.open_gen != gen {
+        return false;
+    }
+    if ok && session.prev_foreground == hwnd {
+        session.prev_foreground = 0;
+    }
+    ok
 }
 
-/// `restore_foreground` 的无窗口句柄版（纯 Win32，测试/命令边界共用）。
+/// 同时把当前线程挂到「当前前台窗口线程」与「目标窗口线程」的 RAII 守卫，
+/// 解除 `SetForegroundWindow` 的前台切换限制并保证任意出口都能解绑。
 #[cfg(windows)]
-pub(crate) fn restore_foreground_hwnd(hwnd: isize) {
-    if hwnd == 0 {
-        return;
-    }
-    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
-    };
-    unsafe {
-        let target_thread = GetWindowThreadProcessId(hwnd as _, std::ptr::null_mut());
-        let our_thread = GetCurrentThreadId();
-        // `AttachThreadInput` 把本线程输入队列挂到目标线程上，解锁
-        // `SetForegroundWindow` 的前台切换限制（系统只让「收到最后输入的
-        // 进程」抢前台，我们吞了侧键事件，不挂队列还焦经常静默失败）——
-        // 比敲 Alt 干净：不产生任何按键事件，目标应用收不到 Alt（0.19.7：
-        // 金山文档实测会把 Alt 当快捷键前缀吃掉，菜单栏被激活）。
-        let attached = target_thread != 0
+struct ThreadInputAttach {
+    our_thread: u32,
+    attached_target: Option<u32>,
+    attached_fg: Option<u32>,
+}
+
+#[cfg(windows)]
+impl ThreadInputAttach {
+    fn attach(target: windows_sys::Win32::Foundation::HWND) -> Self {
+        use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        let our_thread = unsafe { GetCurrentThreadId() };
+        let fg_thread = unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() {
+                0
+            } else {
+                GetWindowThreadProcessId(fg, std::ptr::null_mut())
+            }
+        };
+        let target_thread = unsafe { GetWindowThreadProcessId(target, std::ptr::null_mut()) };
+
+        let attached_fg = if fg_thread != 0
+            && fg_thread != our_thread
+            && unsafe { AttachThreadInput(our_thread, fg_thread, 1) } != 0
+        {
+            Some(fg_thread)
+        } else {
+            None
+        };
+        let attached_target = if target_thread != 0
             && target_thread != our_thread
-            && AttachThreadInput(our_thread, target_thread, 1) != 0;
-        SetForegroundWindow(hwnd as _);
-        if attached {
-            AttachThreadInput(our_thread, target_thread, 0);
-        }
-        // 极少数情况挂队列也换不动前台（目标线程输入队列被独占等）：保底
-        // 敲一次 Alt 再试，宁可让前台应用收到一次 Alt 也不能让插入的
-        // Ctrl/V 打进面板自己。留痕便于诊断触发频率。
-        if GetForegroundWindow() as isize != hwnd {
-            log::debug!("picker: AttachThreadInput did not yield foreground; falling back to Alt tap");
-            tap_alt();
-            SetForegroundWindow(hwnd as _);
+            && Some(target_thread) != attached_fg
+            && unsafe { AttachThreadInput(our_thread, target_thread, 1) } != 0
+        {
+            Some(target_thread)
+        } else {
+            None
+        };
+        Self {
+            our_thread,
+            attached_target,
+            attached_fg,
         }
     }
+}
+
+#[cfg(windows)]
+impl Drop for ThreadInputAttach {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Threading::AttachThreadInput;
+        unsafe {
+            if let Some(tid) = self.attached_target {
+                let _ = AttachThreadInput(self.our_thread, tid, 0);
+            }
+            if let Some(tid) = self.attached_fg {
+                let _ = AttachThreadInput(self.our_thread, tid, 0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_foreground_hwnd(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    unsafe { GetForegroundWindow() as isize == hwnd }
+}
+
+#[cfg(windows)]
+fn wait_foreground(hwnd: isize, budget_ms: u64) -> bool {
+    if is_foreground_hwnd(hwnd) {
+        return true;
+    }
+    let deadline = Instant::now() + Duration::from_millis(budget_ms);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+        if is_foreground_hwnd(hwnd) {
+            return true;
+        }
+    }
+    is_foreground_hwnd(hwnd)
+}
+
+/// `restore_foreground_if` 的无窗口句柄版（纯 Win32，测试/命令边界共用）。
+/// 返回是否已确认 `hwnd` 成为前台窗口；`hwnd == 0` 或非 Windows 返回 `true`。
+#[cfg(windows)]
+pub(crate) fn restore_foreground_hwnd(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return true;
+    }
+    if is_foreground_hwnd(hwnd) {
+        return true;
+    }
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+    let target = hwnd as HWND;
+    unsafe {
+        if IsWindow(target) == 0 {
+            return false;
+        }
+        if IsIconic(target) != 0 {
+            let _ = ShowWindow(target, SW_RESTORE);
+        }
+    }
+    // 同时挂「当前前台线程（通常是 Tauri UI 线程）」与「目标窗口线程」解锁
+    // `SetForegroundWindow`；不主动 `SetFocus(target)`，留给目标应用按
+    // `WM_ACTIVATE` 自行恢复内部输入框焦点，避免抢回顶层框架。
+    {
+        let _attach = ThreadInputAttach::attach(target);
+        unsafe {
+            let _ = BringWindowToTop(target);
+            let _ = SetForegroundWindow(target);
+        }
+    }
+    if wait_foreground(hwnd, 25) {
+        return true;
+    }
+    // 极少数情况挂队列也换不动前台（目标线程输入队列独占等）：保底敲一次 Alt
+    // 解锁后再挂双线程重试并短轮询确认生效，绝不把 Ctrl/V 打进面板自己。
+    log::debug!("picker: AttachThreadInput did not yield foreground; falling back to Alt tap");
+    tap_alt();
+    std::thread::sleep(Duration::from_millis(15));
+    {
+        let _attach = ThreadInputAttach::attach(target);
+        unsafe {
+            let _ = BringWindowToTop(target);
+            let _ = SetForegroundWindow(target);
+        }
+    }
+    if wait_foreground(hwnd, 60) {
+        return true;
+    }
+    log::warn!("picker: failed to restore foreground window {hwnd:#x} before inject");
+    false
 }
 
 /// 关闭淡出期间仅当键盘焦点仍在面板自身时立即还给先前应用：
@@ -683,7 +840,9 @@ fn restore_focus_if_picker<R: Runtime>(window: &tauri::WebviewWindow<R>, prev_fg
 fn restore_focus_if_picker<R: Runtime>(_window: &tauri::WebviewWindow<R>, _prev_fg: isize) {}
 
 #[cfg(not(windows))]
-pub(crate) fn restore_foreground_hwnd(_hwnd: isize) {}
+pub(crate) fn restore_foreground_hwnd(_hwnd: isize) -> bool {
+    true
+}
 
 /// 敲一下 Alt（按下+抬起）：`restore_foreground_hwnd` 的**保底**路径，
 /// 只在 [`AttachThreadInput`] 挂队列换不动前台时才用。解锁前台切换很可靠，

@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [0.23.9](https://github.com/DaweiTian/zhiruo/compare/v0.23.8...v0.23.9) (2026-12-19)
+
+剪贴板快速插入面板焦点还焦与悬停选中稳定性修复：根治首次弹出点击难注入、滑过条目突然锁定第一条，并补齐单飞防重入与代际守卫。
+
+### Bug Fixes
+
+- **picker:** 修复剪贴板面板首次弹出点击条目难插入目标焦点的问题——拆分 `windowing::harden_picker_window` 不再误给面板设 `set_focusable(false)` / `WS_EX_NOACTIVATE` 并消除开面板重复硬化；Windows 还焦路径改为同时挂载当前前台线程与目标线程输入队列（`ThreadInputAttach` + `BringWindowToTop` + `SetForegroundWindow`）、轮询确认切回目标窗口并带 Alt 保底，未切回目标窗口时中止粘贴避免 `Ctrl+V` 打进面板自身；`close_picker_panel` 改为异步命令避免阻塞主 UI 线程
+- **picker:** 修复面板打开后鼠标滑过多个条目时偶发突然锁定第一条获取焦点的问题——正常热窗口握手就绪后不再无条件触发 700ms 延迟 `picker-update` 补发；前端 `applyPayload` 仅在新代际（`gen` 递增）时重置选中态与页签，改用内容寻址稳定 key（`picker-selection.ts`）避免条目过期/新增引发整批重挂载，且仅在键盘导航时触发 `scrollIntoView`
+- **picker:** 补齐审查加固——前后端双层单飞防重入（`begin_insert` / `insertingRef`）防双击或连按 Enter 重复粘贴、拒绝已关闭态（`gen == 0`）与滞后代际（`gen < latestGenRef.current`）竞态、将还焦与注入调度至 `spawn_blocking`、拦截 `picker` 的 `CloseRequested`（Alt+F4）防止窗口销毁后 `PICKER_OPEN` 卡死
+
 ### [0.23.8](https://github.com/DaweiTian/zhiruo/compare/v0.23.5...v0.23.8) (2026-12-19)
 
 快速剪贴板面板动效打磨批次：柔和淡入弹出、平滑淡出收起，彻底消除侧键呼出跳动与闪烁。

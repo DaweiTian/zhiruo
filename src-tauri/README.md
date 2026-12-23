@@ -344,12 +344,14 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
     dirty），并即时应用 `mouse.middleClickPtt`（`mouse.rs` 中键分支门控；钩子本体
     常驻，hover 穿透不受影响）；
     `set_hotkey_capture_active` 维护快捷键录制态守卫。
-    **选区快捷动作 hub 命令**：`open_selection_hub`（右键胶囊 toggle 打开/收起，
+    **选区快捷动作 hub 与结果浮窗命令**：`open_selection_hub`（右键胶囊 toggle 打开/收起，
     附可见胶囊中心物理像素锚点，invoke 边界校验有限性；侧键唤出走 `mouse.rs`
     直达 `hub::open_hub` 的鼠标锚点路径，不经命令）、`close_selection_hub`、
     `run_selection_hub_action`（action ∈ translate/polish/explain；translate 可带
-    `targetLanguage` 目标语言，省略回退设置里的目标语言）、`copy_text`
-    （结果卡片显式复制，写剪贴板不还原）。
+    `targetLanguage` 目标语言，校验通过立即关 Hub 并转 `result_popup` 后台执行）、
+    `copy_text`（结果浮窗显式复制，真实 HWND 写入 + 读回校验 + 记入最近剪贴板）、
+    `get_result_state` / `close_result_popup` / `cancel_result_job` /
+    `insert_result_content` / `mark_result_user_moved`。
 - `src/stats.rs` - 独立累计统计存储（`voice-key-stats.json`）：识别字符总数 /
   录音总时长 / 按日统计（`sessions` / `characters` / `audioMs`）只增不减，不受
   历史删除与 90 天裁剪影响——Home 的今日与近 N 日窗口也改读它（前端按日历日
@@ -442,103 +444,70 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   门控中键分支（线程安全；禁用时补发一次 stop 决策防孤儿录音；钩子本体常驻不卸载，
   hover 穿透继续生效）。
   **hub 点外收起（T3）**：hub 打开期间任意按钮**按下**（严格 `==` 白名单
-  `is_dismiss_press`：四类 DOWN，滚轮 / 抬起 / 移动同样排除）落在 overlay / hub
-  窗口之外即 `hub::close_hub`（弹出面板的标准点外收起；hub 非激活窗口收不到 blur，
-  只能靠钩子）。钩子只做 `is_open()` 原子量门禁 + 本地 Win32 命中检测并入队
-  （`OutsidePress`），worker 上复核 `is_open` 与 root hwnd 后再收起——右键开 hub
-  的那次按下发生在开窗之前，天然不误收；hub 窗内背景点击仍归渲染层 `Hub.tsx`。
-  非 Windows 为 no-op stub（点外收起仅窗内背景点击生效）。
+  `is_dismiss_press`：四类 DOWN，滚轮 / 抬起 / 移动同样排除）落在 overlay / hub /
+  result / picker 窗口之外即收起开着的 hub 或 picker（`hub::close_hub` /
+  `picker::close_picker`；**绝不关闭 `result` 结果浮窗**，保证翻译/润色/解释结果不因点外丢失）。
 - `src/events.rs` - **窗口定向事件路由**（0.15 全库审计）：`app.emit` 广播会把转写全文 /
-  最近剪贴板条目 / 选区预览撒给全部六个窗口，现改为每事件一个 fan-out helper（`emit_to`
+  最近剪贴板条目 / 选区预览撒给全部窗口，现改为每事件一个 fan-out helper（`emit_to`
   按窗口分发），事件→窗口映射集中在该模块：`overlay-update` / `audio-level` /
   `capsule-nudge`（徽章轻闪，无状态载荷）→ overlay + session，`transcription` /
   `error` → main，`inject-fallback` / `capsule-hint`（任意文案软提示：缺 Key、
   热键回退）→ overlay，`hint`（引导性提示 toast，如「请在其他应用中按住说话」）
-  → main，`picker-update` / `picker-closing` → picker，`hub-update` → hub，录音器控制 /
-  `config-updated` → background；`app-language-changed` 保持广播（各窗换语言，
-  载荷 `{setting, resolved}`，Rust 侧语言快照形状见 `get_app_language`）。
+  → main，`picker-update` / `picker-closing` → picker，`hub-update` → hub，
+  `result-update` → result，录音器控制 / `config-updated` → background；
+  `app-language-changed` 保持广播（各窗换语言，载荷 `{setting, resolved}`，Rust
+  侧语言快照形状见 `get_app_language`）。
 - `src/translate.rs` - **选区动作编排**（翻译快捷键与选区 hub 共用；历史蓝本为原
   Electron 时代 `translator.ts`，electron/ 已清理）：剪贴板快照 → 模拟 Ctrl+C +
   哨兵写入/超时轮询读取判定选区 → LLM 处理（[`SelectionAction`]：翻译 /
-  润色改写 / 解释说明，见 `llm.rs` 对应调用；翻译目标语言 = `run_with_text` 的
-  `target_language` 覆盖（hub 语言选择器）→ 否则 `config.translation.target_language`）
-  → 输出（改写类粘贴前复查选区未变 →
+  润色改写 / 解释说明，见 `llm.rs` 对应调用；翻译 / 润色 / 解释均提供纯文本无副作用
+  调用 `translate_text_only` / `polish_text_only` / `explain_text_only`，供 Hub 后台
+  结果浮窗安全调用，绝不碰剪贴板与选区）
+  → 快捷键输出路径（改写类粘贴前复查选区未变 →
   译文入剪贴板 + 模拟粘贴覆盖选区、原文经 `HistoryManager::add_selection_original`
-  进历史可回溯；解释类只返回文本不碰原文）。
-  `ClipboardGuard` 在 Drop 中处理原剪贴板
-  （成功 / 失败 / 提前返回全覆盖，绝不泄漏哨兵；仅恢复纯文本，取舍见模块
-  头注释）。**替换类结果例外**（0.22）：写入译文 / 润色结果后 `retain_written`
-  让 Drop 不再恢复原剪贴板——选中区域可能不可编辑（模拟粘贴看不见效果），
-  结果留在剪贴板供用户手动粘贴；选区漂移 / 粘贴失败的错误文案也点明去处。
-  剪贴板快照是三态的（`Text` / `Empty` / `Unreadable`）：初始读取失败
-  与"无文本"严格区分，`Unreadable` 时**跳过恢复**（绝不覆写从未快照到的用户内容，
-  只清理我们自己的哨兵/译文残留）并记日志。未启用翻译 / LLM 配置不完整 / 未选中
-  文字 / LLM 失败 / 译文为空 /
-  选区变化 / 粘贴失败均 emit `error` 事件（设置窗口 toast）+ HUD 胶囊可见提示；
-  `llm::connection_ready` 预检在任何剪贴板副作用之前；`SELECTION_BUSY` 原子标志 +
-  `BusyGuard` 防重入（RAII guard 在 Drop 内复位，panic / 提前返回都不会卡在
-  "进行中"），全流程 spawn 到 async runtime 执行，不阻塞快捷键回调；反馈后 1.2s
-  回 idle 复用 `commands::overlay_idle_later`；Hyprland 会话剪贴板
-  走 `wl-paste`/`wl-copy`（`inject.rs`），其余平台走 `arboard`。
+  进历史可回溯；若选中区域不可直接替换或粘贴失败，通过真实 HWND 写入剪贴板并调用
+  `result_popup::show_replace_fallback` 将译文直接呈现在独立结果浮窗中供阅读与复制）。
+  `ClipboardGuard` 在 Drop 中处理原剪贴板（成功 / 失败 / 提前返回全覆盖，绝不泄漏哨兵；
+  仅恢复纯文本，取舍见模块头注释）。快照三态（`Text` / `Empty` / `Unreadable`）：
+  初始读取失败与"无文本"严格区分，`Unreadable` 时跳过恢复并记日志。`llm::connection_ready`
+  预检在任何剪贴板副作用之前；`SELECTION_BUSY` 原子标志 + `BusyGuard` 防重入。
 - `src/hub.rs` - 选区快捷动作 hub 编排（右键常驻胶囊 / 侧键落点「快捷 Hub」
   （`picker.x1Action`/`x2Action` 取 `hub`）唤出的圆环动作面板）：
   打开即哨兵捕获选区（`translate::capture_selection_text`，文本暂存供动作点击
   使用）。**空选区 / 捕获失败不弹圆环**：回滚会话后只留 0.5s 的轻提醒胶囊
   （`start_notice`，载荷 `notice: true`，整窗 `set_ignore_cursor_events` 点穿）
-  再自动藏窗，侧键可立即重试（会话已回滚，是打开而非 toggle 收起）；`NOTICE_TICK`
-  代际保证提醒期间重开不被陈旧定时器藏窗。`hub-update` 事件状态流（capturing →
-  ready / empty → processing → done / result / error；**每条载荷统一带 `dockEdge`
-  与 `ringCenter`**，动作中段丢几何会让贴边圆环闪回全环）、动作执行复用
-  `translate::run_with_text`（与翻译快捷键共用 `BusyGuard` 互斥；翻译可带
-  `target_language` 覆盖，来自渲染层语言选择器）。**翻译预览确认（0.24.0）**：
-  Hub 翻译不再直接粘贴到目标应用，改走 `translate::translate_text_only`（不碰
-  剪贴板与选区）经 `commit_translate_result_if` 原子暂存 `(gen, original, translated)`
-  并放大窗口展示结果卡片，由用户点击「复制」或「插入」（`confirm_hub_translate_insert`，
-  按代际单次消费、失败恢复暂存以支持重试；若仅写入剪贴板则通过 `copiedOnly` 提示手动粘贴）
-  后再决定是否注入；润色改写与翻译快捷键仍保持直接替换。解释类
-  结果文案长：出结果前
-  `set_card_mode` 把窗口放大到 `HUB_CARD_WINDOW_SIZE`（420，下次打开复位 260），
-  结果卡片撑满视口而非旧 150px 截断。锚点二选一（`HubAnchor`）：胶囊中心跟随吸附边
-  画半环；鼠标指针（侧键唤出）永远完整圆环、`dockEdge` 恒下发 `null`（贴近屏幕
-  边由渲染层 `edgeFromRingCenter` 兜底），悬浮胶囊关掉也不影响。窗口定位 = 锚点
-  （物理像素）压 hub 窗口中点后**整窗钳进锚点所在屏幕的工作区**
-  （`commands::OverlayFrame`，贴边不再半出屏，状态文字 / 结果卡片始终完整可见）；
-  圆环不跟随窗口——环心偏移 `ringCenter`（webview CSS px，set_position 后按实际
-  落位换算）随载荷下发，渲染层偏移圆环 SVG 把圆环钉回锚点；锚点快照 `HUB_ANCHOR`
-  供结果卡片放大后按原锚点重新钳位。开关时序照
-  `picker.rs` 代际纪律：打开序列由 `OPEN_LOCK` 串行（tokio 多线程并行，不串行
-  会交错 place/show、环心互相覆盖），每次打开发代际，捕获迟到结果、动作迟到
-  结果与「已替换」延迟收起都带代际条件，连按侧键的收起 → 重开不被陈旧收尾误伤；
-  启动时独立线程**预创建** hub 窗口（同 picker）。窗口生命周期归
-  `windowing::ensure_hub_window`（隐藏 / 重建；**自 0.19.8 起不空闲销毁**——
-  面板 WebView 常驻、`start_panel_keepalive` 保活，见 windowing 条目）。
-  收起 = 渲染层背景点击 / 右键、结果卡片关闭按钮、替换成功延时收起、Windows
-  `mouse.rs` 点外收起（`is_open` 供其门禁）。
+  再自动藏窗。`hub-update` 事件状态流（capturing → ready / empty / error；
+  **每条载荷统一带 `dockEdge` 与 `ringCenter`**）。**点击动作立即自动关闭 Hub + 独立结果浮窗**：
+  用户在 Hub 点击「翻译」（选完目标语言）、「润色改写」或「解释说明」且前置校验通过后，
+  Hub 圆环**立即自动关闭**（`close_hub`），不再以半透明圆环挂在屏幕上干等模型返回；
+  快照原文、目标语言、先前前台窗口与锚点后交由 `result_popup::spawn_background_action`
+  独立在后台执行 LLM 交互。打开 Hub 绝不关闭 `result` 结果浮窗。开关时序照 `picker.rs`
+  代际纪律：`OPEN_LOCK` 串行、每次打开发代际、启动时独立线程预创建 hub 窗口；
+  收起 = 动作点击后自动关闭、渲染层背景点击 / 右键、Windows `mouse.rs` 点外收起
+  （仅作用于 hub 圆环，绝不影响 `result` 结果浮窗）。
+- `src/result_popup.rs` - **独立选区结果浮窗编排**（label `result`）：
+  承接 Hub 后台执行的翻译 / 润色改写 / 解释说明结果及快捷键替换失败的兜底结果。
+  后台交互期间若浮窗隐藏则以 `232×52` 紧凑小胶囊落于工作区右下角（不挡正文、不抢焦点、
+  可点 `×` 取消）；LLM 返回后展开为 `440×340` 结果卡片（保留原文摘要、Markdown 解释渲染、
+  划选复制与稳定「复制」+「插入 / 替换」+ 显式「关闭」）。**硬不变量**：① 失焦（`Focused(false)`）
+  绝不关闭；② 点击外部（`mouse.rs::handle_outside_press`）绝不关闭；③ 打开 Hub / Picker 绝不关闭；
+  仅由用户主动点「关闭」/ `×` / 持焦按 `Esc` 才收起；④ 窗口 `focusable(true)` 经
+  `harden_result_window` 剥离原生标题栏、去 Win11 蓝框、清 DWM 背板、关浏览器快捷键（保留 `Ctrl+C`/`Ctrl+A`），
+  后台弹出时不抢前台焦点；⑤ 点「插入」先以真实 HWND 稳写剪贴板并读回校验，再还焦原应用注入，
+  不可编辑选区或还焦失败时保底留剪贴板、保留浮窗打开并明确提示，绝不丢过程数据。
 - `src/clipboard.rs` - 最近剪贴板环形缓冲（快速插入面板的自建剪贴板历史，
-  `voice-key-clipboard.json`）：文本 + 图片都存（文件不做）——文本单条 10 KB
+  `voice-key-clipboard.json`）与系统剪贴板权威写入：文本 + 图片都存（文件不做）——文本单条 10 KB
   上限；图片以 PNG 落 `clipboard-images/`（正片 + `<id>.thumb.png` 缩略图，
-  条目只存文件名 + 宽高），图文并存时按 `dual_capture` 裁决：截图 /
-  复制图片按图片收（文本位常是「图片」这类占位，以图为准才不丢图），表格 /
-  文档型复制图文**同条**收（`kind: "both"`，信号 = 注册格式名含
-  CSV/Biff/Spreadsheet 等表格交换格式，或 HTML Format 里是 `<table>`；正文 +
-  单元格渲染图都留，面板缩略图插图片、正文插文本），像素 ≥8×8、≤32MP 闸；Windows
-  的 `arboard` 图片通道本身先试 CF_PNG 再退 CF_DIBV5（截图工具只放 PNG 的
-  场景由前一段救）；两者皆无再补一档 CF_DIB（老 GDI / 部分聊天工具只放这档）。重复内容去重置顶、上限默认 30 条（`picker.clipboardLimit`
-  可配 5–100）。采集 Windows 走 `AddClipboardFormatListener`
-  （`WM_CLIPBOARDUPDATE`，专用线程 + message-only 窗口）、非 Windows 降级
-  轮询 + 内容比对；**自写抑制**（`mark_self_write` / `mark_self_write_image`，
-  内容指纹基线 + 图片回声窗）让 `translate.rs` / `inject.rs` 的写剪贴板不进
-  历史（自产自销）。隐私：「启用剪贴板采集」总开关 + 设置页一键清空（连图片
-  文件一起清）、面板单条删除（`remove_entry` 按条目键寻址：文本 = 正文、
-  图片 / 双载荷 = 文件名——双载荷按正文寻址会与同正文文本条目撞键）；
-  另有三层敏感防护（[`apply_privacy_policy`]）：敏感内容入口过滤（默认开，
-  Windows 检查 `ExcludeClipboardContentFromMonitorProcessing` /
-  `Clipboard Viewer Ignore` / `CanIncludeInClipboardHistory == 0`，叠加内置
-  私钥 / API Key / 敏感键值规则与用户自定义词，命中不入库）、敏感内容延时
-  自动清空系统剪贴板（`0` 关闭或 `5..=300` 秒，默认 30 秒，到期比对敏感标志
-  或文本指纹未被覆盖才清空）、普通历史自动过期 TTL（`0` 永不过期或
-  `1..=10080` 分钟，自动删条目及对应图片/缩略图并经 `picker-update` 刷新）；
-  不进日志、不上传。save 后清孤儿图片文件。
+  条目只存文件名 + 宽高），图文并存时按 `dual_capture` 裁决；重复内容去重置顶、上限默认 30 条
+  （`picker.clipboardLimit` 可配 5–100）。**Windows 系统剪贴板权威写入（`write_system_clipboard_text_no_mark` /
+  `write_clipboard_text_suppressed` / `write_explicit_clipboard_text`）**：经 `CLIPBOARD_IO_LOCK`
+  串行化，在 UI 主线程上以常驻隐藏 `STATIC` 消息窗口 `HWND` 调 `OpenClipboard(owner)` +
+  `EmptyClipboard()` + `SetClipboardData(CF_UNICODETEXT, ...)` + `SetClipboardData(CF_LOCALE, ...)`
+  并带 12×15ms 重试（避开 `arboard` 的 `OpenClipboard(NULL)` 导致剪贴板所有者为 NULL 被 Win+V / 输入法 /
+  部分应用忽略的问题）；用户显式点击「复制」走 `write_explicit_clipboard_text`，写后**读回校验**确认生效
+  （未生效自动重试含 `arboard` 兜底，仍失败报错绝不假装「已复制」），取消旧敏感清空倒计时，并直接写入
+  「最近剪贴板」（不再被 `mark_self_write` 吞掉）。采集与隐私策略同前（`AddClipboardFormatListener` /
+  自写抑制 / 敏感过滤 / 延时自清 / TTL 过期）。
 - `src/picker.rs` - 快速插入面板编排（鼠标侧键 X1/X2 唤出，label `picker`）：
   开关语义 toggle、贴指针弹出（`OverlayFrame` 工作区夹取，约 320×380）、窗口
   隐藏时先推 `picker-update` 并短等 `picker_ready` 握手就绪再 `show()`（仅首包超时

@@ -45,6 +45,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::AppHandle;
+
+/// 进程内 AppHandle（由 `lib.rs::setup` 启动时登记一次）：Windows 写剪贴板需要在
+/// 主线程上以主线程所有的常驻隐藏窗口 HWND 调用 `OpenClipboard(owner_hwnd)`。
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+/// 剪贴板写操作串行锁：防止显式复制、粘贴注入、选区恢复与自动清空并发打开系统剪贴板。
+static CLIPBOARD_IO_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(windows)]
+static CLIPBOARD_OWNER_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// 文本单条上限 10 KB（UTF-8 字节）：超限条目直接丢弃（通常是误复制的大段内容）。
 const MAX_ENTRY_BYTES: usize = 10 * 1024;
@@ -151,6 +162,12 @@ static ON_EXPIRED_CALLBACK: OnceLock<ExpiredCallback> = OnceLock::new();
 /// 注册普通历史自动过期时的通知回调（进程一次）。
 pub fn set_on_expired_callback(cb: ExpiredCallback) {
     let _ = ON_EXPIRED_CALLBACK.set(cb);
+}
+
+/// 登记进程级 AppHandle（`lib.rs::setup` 调用一次），供 Windows 下在 UI 主线程执行
+/// 带合法窗口句柄的 `OpenClipboard(owner_hwnd)` 写入。
+pub fn init_app_handle(app: &AppHandle) {
+    let _ = APP_HANDLE.set(app.clone());
 }
 
 /// 敏感文本判定原因（单测可直接断言）。
@@ -1081,6 +1098,302 @@ pub fn mark_self_write_image(rgba: &[u8]) {
     }
     let mut echo = IMAGE_ECHO_UNTIL.lock().unwrap_or_else(PoisonError::into_inner);
     *echo = Some(Instant::now() + IMAGE_ECHO_WINDOW);
+}
+
+/// 取消任何待执行的敏感剪贴板自动清空（用户显式复制了新内容，绝不能被旧倒计时误清）。
+fn cancel_pending_system_clear() {
+    let mut timer = PRIVACY_TIMER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if timer.pending_clear.is_some() {
+        timer.clear_gen = timer.clear_gen.wrapping_add(1);
+        timer.pending_clear = None;
+    }
+}
+
+/// 记录用户显式点击「复制」的文本到「最近剪贴板」：
+/// 与内部粘贴/哨兵的自写抑制不同，用户主动点「复制」的内容应当出现在最近剪贴板里，
+/// 且不受敏感过滤规则误杀（用户明确要复制这段内容）。若随后 `WM_CLIPBOARDUPDATE`
+/// 到达，`insert_text_entry` 会按相同正文去重置顶，绝不重复生成两条。
+fn record_explicit_copy(text: &str) {
+    if !ENABLED.load(Ordering::SeqCst) {
+        return;
+    }
+    if text.trim().is_empty() || text.len() > MAX_ENTRY_BYTES {
+        return;
+    }
+    let fp = text_fingerprint(text);
+    {
+        let mut last = LAST_OBSERVED.lock().unwrap_or_else(PoisonError::into_inner);
+        *last = Some(fp);
+    }
+    SELF_WRITE_EXPECTED.store(false, Ordering::SeqCst);
+    insert_text_entry(text);
+}
+
+/// 在当前线程上懒创建一次隐藏 message-only STATIC 窗口作为 Windows 剪贴板所有者。
+/// **必须在调用 `OpenClipboard(owner)` 的同一线程（主线程）上调用，且进程存活期间不销毁**——
+/// 若建窗后立刻 `DestroyWindow`，系统会发出 `WM_DESTROYCLIPBOARD`，甚至清空剪贴板内容。
+#[cfg(windows)]
+fn ensure_clipboard_owner_hwnd() -> windows_sys::Win32::Foundation::HWND {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, IsWindow, HWND_MESSAGE};
+
+    let cached = CLIPBOARD_OWNER_HWND.load(Ordering::SeqCst);
+    if cached != 0 {
+        let hwnd = cached as windows_sys::Win32::Foundation::HWND;
+        if unsafe { IsWindow(hwnd) } != 0 {
+            return hwnd;
+        }
+    }
+    let class_name: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    let win_name: Vec<u16> = "vkClipOwner\0".encode_utf16().collect();
+    unsafe {
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            win_name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        );
+        if !hwnd.is_null() {
+            CLIPBOARD_OWNER_HWND.store(hwnd as isize, Ordering::SeqCst);
+        }
+        hwnd
+    }
+}
+
+/// Windows 下带真实窗口所有者的系统剪贴板写入：
+/// `arboard::Clipboard::set_text` 底层调用 `OpenClipboard(NULL)`，而 MSDN 明确警告
+/// `OpenClipboard(NULL)` 后调用 `EmptyClipboard()` 会把剪贴板所有者设为 `NULL`，导致
+/// `SetClipboardData` 异常或 Windows `Win+V` 剪贴板历史 / 输入法剪贴板 / 部分应用忽略。
+/// 此处在 UI 主线程上以常驻隐藏 `HWND` 调 `OpenClipboard(owner)` + `EmptyClipboard()` +
+/// `SetClipboardData(CF_UNICODETEXT, ...)` + `SetClipboardData(CF_LOCALE, ...)`，最多重试 12 次
+/// （约 180ms）以对抗微信 / 输入法 / 剪贴板工具短暂占用。
+#[cfg(windows)]
+fn write_win_clipboard_text_on_current_thread(text: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows_sys::Win32::Globalization::GetUserDefaultLCID;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+    };
+
+    const CF_UNICODETEXT: u32 = 13;
+    const CF_LOCALE: u32 = 16;
+
+    let owner = ensure_clipboard_owner_hwnd();
+    let clean: String = text.chars().filter(|&c| c != '\0').collect();
+    let wide: Vec<u16> = clean.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+    let mut opened = false;
+    for attempt in 0..12 {
+        if unsafe { OpenClipboard(owner) } != 0 {
+            opened = true;
+            break;
+        }
+        if attempt < 11 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    if !opened {
+        return Err(format!(
+            "打开系统剪贴板失败（错误码 {}）",
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        ));
+    }
+
+    struct CloseGuard;
+    impl Drop for CloseGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+    let _close = CloseGuard;
+
+    if unsafe { EmptyClipboard() } == 0 {
+        return Err(format!(
+            "清空系统剪贴板失败（错误码 {}）",
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        ));
+    }
+
+    let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, byte_len) };
+    if hmem.is_null() {
+        return Err("分配剪贴板内存失败。".into());
+    }
+    let ptr = unsafe { GlobalLock(hmem) } as *mut u16;
+    if ptr.is_null() {
+        unsafe {
+            GlobalFree(hmem);
+        }
+        return Err("锁定剪贴板内存失败。".into());
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        let _ = GlobalUnlock(hmem);
+    }
+
+    let set_res = unsafe { SetClipboardData(CF_UNICODETEXT, hmem as HANDLE) };
+    if set_res.is_null() {
+        unsafe {
+            GlobalFree(hmem);
+        }
+        return Err(format!(
+            "写入系统剪贴板失败（错误码 {}）",
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        ));
+    }
+
+    // 附带写入 CF_LOCALE（微软官方推荐格式，提升记事本/Word/微信/飞书/Win+V 兼容性）：
+    // 尽力而为，失败不影响已成功写入的 CF_UNICODETEXT。
+    unsafe {
+        let hloc = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, std::mem::size_of::<u32>());
+        if !hloc.is_null() {
+            let lp = GlobalLock(hloc) as *mut u32;
+            if !lp.is_null() {
+                *lp = GetUserDefaultLCID();
+                let _ = GlobalUnlock(hloc);
+                if SetClipboardData(CF_LOCALE, hloc as HANDLE).is_null() {
+                    GlobalFree(hloc);
+                }
+            } else {
+                GlobalFree(hloc);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// 系统剪贴板底层写入口（不登记自写抑制，内部受 [`CLIPBOARD_IO_LOCK`] 串行化）：
+/// - Hyprland：`wl-copy --sensitive`；
+/// - Windows：经主线程以合法常驻 `HWND` 写入 `CF_UNICODETEXT` + `CF_LOCALE`（失败回退 `arboard`）；
+/// - 其余平台：`arboard`。
+pub(crate) fn write_system_clipboard_text_no_mark(text: &str) -> Result<(), String> {
+    let _guard = CLIPBOARD_IO_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if crate::platform::is_hyprland_session() {
+        return crate::inject::hyprland_set_clipboard_no_mark(text);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(app) = APP_HANDLE.get() {
+            let text_owned = text.to_string();
+            let (tx, rx) = std::sync::mpsc::channel();
+            if app
+                .run_on_main_thread(move || {
+                    let res = write_win_clipboard_text_on_current_thread(&text_owned);
+                    let _ = tx.send(res);
+                })
+                .is_ok()
+            {
+                match rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(Ok(())) => return Ok(()),
+                    Ok(Err(e)) => {
+                        log::warn!("clipboard: Win32 HWND write failed ({e}); falling back to arboard");
+                    }
+                    Err(_) => {
+                        log::warn!("clipboard: Win32 HWND write timed out; falling back to arboard");
+                    }
+                }
+            }
+        }
+    }
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| format!("剪贴板不可用: {e}"))?;
+    clipboard
+        .set_text(text.to_string())
+        .map_err(|e| format!("写入剪贴板失败: {e}"))
+}
+
+/// 内部粘贴 / 选区捕获与恢复的写剪贴板入口：先登记自写抑制（不进最近剪贴板历史），
+/// 再经带真实窗口所有者的底层写入系统剪贴板。
+pub(crate) fn write_clipboard_text_suppressed(text: &str) -> Result<(), String> {
+    mark_self_write(text);
+    write_system_clipboard_text_no_mark(text)
+}
+
+/// 用户显式点击「复制」（如结果浮窗里的复制按钮）的权威写入口：
+/// 1. 先预登记自写抑制防敏感自清误触发，经真实 `HWND` 写入系统剪贴板；
+/// 2. **写后读回校验**：确认系统剪贴板里确实已是目标文本，未生效则重试一轮（含 `arboard` 兜底），
+///    仍未生效返回 `Err`（前端绝不假装「已复制」）；
+/// 3. 取消可能挂起的旧敏感剪贴板延时清空，并把本次用户主动复制记入「最近剪贴板」。
+pub(crate) fn write_explicit_clipboard_text(text: &str) -> Result<(), String> {
+    let clean: String = text.chars().filter(|&c| c != '\0').collect();
+    mark_self_write(&clean);
+
+    let mut last_err: Option<String> = None;
+    let mut verified = false;
+
+    for attempt in 0..2 {
+        let write_res = if attempt == 0 {
+            write_system_clipboard_text_no_mark(&clean)
+        } else {
+            let _guard = CLIPBOARD_IO_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if crate::platform::is_hyprland_session() {
+                crate::inject::hyprland_set_clipboard_no_mark(&clean)
+            } else {
+                arboard::Clipboard::new()
+                    .map_err(|e| format!("剪贴板不可用: {e}"))
+                    .and_then(|mut c| {
+                        c.set_text(clean.clone())
+                            .map_err(|e| format!("写入剪贴板失败: {e}"))
+                    })
+            }
+        };
+        match write_res {
+            Ok(()) => {
+                for read_try in 0..3 {
+                    if read_try > 0 {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    match crate::translate::read_clipboard_text() {
+                        Ok(current) if current == clean => {
+                            verified = true;
+                            break;
+                        }
+                        Ok(_) => {
+                            last_err = Some("系统剪贴板读回内容与写入不一致。".into());
+                        }
+                        Err(e) => {
+                            last_err = Some(e);
+                        }
+                    }
+                }
+                if verified {
+                    break;
+                }
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    if !verified {
+        return Err(last_err.unwrap_or_else(|| "未能写入系统剪贴板，请重试。".into()));
+    }
+
+    cancel_pending_system_clear();
+    record_explicit_copy(&clean);
+    Ok(())
 }
 
 /// 观察基线的统一裁决：命中自家自写回声 / 图片回声窗则只滚动基线返回 `true`
@@ -2318,5 +2631,19 @@ mod tests {
             classify_sensitive_text("password=[REDACTED]", no_custom),
             SensitiveReason::None
         );
+    }
+
+    /// Windows 剪贴板所有者常驻隐藏 HWND 能合法创建、在进程存活期间保持 IsWindow 为真，
+    /// 且多次调用幂等复用同一句柄（不触碰用户当前系统剪贴板内容）。
+    #[cfg(windows)]
+    #[test]
+    fn clipboard_owner_hwnd_is_created_once_and_remains_valid() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+
+        let first = ensure_clipboard_owner_hwnd();
+        assert!(!first.is_null(), "STATIC message-only owner HWND must succeed");
+        assert_ne!(unsafe { IsWindow(first) }, 0);
+        let second = ensure_clipboard_owner_hwnd();
+        assert_eq!(first, second);
     }
 }

@@ -2509,34 +2509,68 @@ pub async fn close_selection_hub(app: AppHandle) -> Result<(), String> {
 }
 
 /// hub 动作点击：`action` ∈ `translate` / `polish` / `explain`（非法值报错）。
-/// `target_language`：翻译动作的目标语言（hub 语言选择器，可选）；省略回退
-/// 设置里的目标语言。命令边界不可信：语言串在 `hub::run_hub_action` 夹长度 +
-/// 剔控制字符。
+/// 校验通过后立刻关闭 Hub 圆环，并在独立结果浮窗中后台执行 LLM 交互。
 #[tauri::command]
-pub async fn run_selection_hub_action(
+pub fn run_selection_hub_action(
     app: AppHandle,
     action: String,
     target_language: Option<String>,
 ) -> Result<(), String> {
-    crate::hub::run_hub_action(&app, &action, target_language).await;
+    crate::hub::run_hub_action(&app, &action, target_language);
     Ok(())
 }
 
-/// Hub 翻译结果卡片确认「插入」：按代际把暂存译文注入当前焦点应用并收起卡片。
+/// 结果浮窗「复制」：把文本写入系统剪贴板（带真实窗口 HWND + 读回校验），
+/// 同时取消旧敏感清空倒计时并记入「最近剪贴板」。用户显式复制，**不**还原旧剪贴板。
 #[tauri::command]
-pub async fn confirm_hub_translate_insert(app: AppHandle, gen: u64) -> Result<(), String> {
-    crate::hub::confirm_translate_insert(&app, gen).await
-}
-
-/// 结果卡片「复制」：把文本写进系统剪贴板。用户显式复制，**不**还原
-/// 旧剪贴板（与选区流水线的临时写入语义不同）。
-#[tauri::command]
-pub fn copy_text(text: String) -> Result<(), String> {
+pub async fn copy_text(text: String) -> Result<(), String> {
+    if text.is_empty() {
+        return Ok(());
+    }
     // 命令边界不可信：与 LLM 入参同一量级的护栏，防无限负载撑爆剪贴板。
     if text.len() > MAX_LLM_INPUT_BYTES {
         return Err("文本过长，无法复制。".into());
     }
-    crate::translate::write_clipboard_text(&text)
+    tokio::task::spawn_blocking(move || crate::clipboard::write_explicit_clipboard_text(&text))
+        .await
+        .unwrap_or_else(|_| Err("复制任务异常中断。".into()))
+}
+
+// ---------------------------------------------------------------------------
+// Selection result floating popup (`result` window)
+// ---------------------------------------------------------------------------
+
+/// 结果浮窗挂载兜底拉取当前状态（消除首包事件先于监听器到达的竞态）。
+#[tauri::command]
+pub fn get_result_state() -> Value {
+    crate::result_popup::current_payload()
+}
+
+/// 用户主动关闭结果浮窗（「关闭」按钮 / 右上角 `×` / 持焦按 `Esc`）。
+/// 失焦与外部点击**绝不**调用此命令。
+#[tauri::command]
+pub async fn close_result_popup(app: AppHandle, job_id: Option<u64>) -> Result<(), String> {
+    crate::result_popup::close_result(&app, job_id);
+    Ok(())
+}
+
+/// 用户点击紧凑处理胶囊的 `×` 取消后台任务（丢弃迟到回调并隐藏浮窗）。
+#[tauri::command]
+pub async fn cancel_result_job(app: AppHandle, job_id: u64) -> Result<(), String> {
+    crate::result_popup::close_result(&app, Some(job_id));
+    Ok(())
+}
+
+/// 结果浮窗内点击「插入 / 替换」：先稳写剪贴板，再还焦原应用注入（浮窗保持打开不丢数据）。
+#[tauri::command]
+pub async fn insert_result_content(app: AppHandle, job_id: u64) -> Result<String, String> {
+    crate::result_popup::insert_result(&app, job_id).await
+}
+
+/// 记录用户手动拖动过结果浮窗位置，后续新结果沿用用户摆放的位置。
+#[tauri::command]
+pub fn mark_result_user_moved(app: AppHandle) {
+    crate::result_popup::mark_user_moved(&app);
 }
 
 // ---------------------------------------------------------------------------
@@ -2910,6 +2944,20 @@ mod tests {
             crate::windowing::OVERLAY_WINDOW_LABEL,
             crate::windowing::SESSION_WINDOW_LABEL
         );
+        let all = [
+            crate::windowing::MAIN_WINDOW_LABEL,
+            crate::windowing::OVERLAY_WINDOW_LABEL,
+            crate::windowing::SESSION_WINDOW_LABEL,
+            crate::windowing::HUB_WINDOW_LABEL,
+            crate::windowing::RESULT_WINDOW_LABEL,
+            crate::windowing::PICKER_WINDOW_LABEL,
+            crate::windowing::BACKGROUND_WINDOW_LABEL,
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for b in all.iter().skip(i + 1) {
+                assert_ne!(a, b, "window labels must never collide");
+            }
+        }
     }
 
     // ---- hover-passthrough hit rect (invoke boundary) ----------------------

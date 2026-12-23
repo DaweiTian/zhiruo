@@ -90,6 +90,11 @@ pub const HUB_WINDOW_LABEL: &str = "hub";
 /// (`App.tsx` routes it to the picker panel) rely on this exact string.
 pub const PICKER_WINDOW_LABEL: &str = "picker";
 
+/// Label of the independent selection-result floating popup (translate / polish /
+/// explain results and compact background-processing pill). Never auto-closes on
+/// blur or outside click.
+pub const RESULT_WINDOW_LABEL: &str = "result";
+
 /// Label of the hidden background recorder window (audio capture). Same
 /// rationale as [`OVERLAY_WINDOW_LABEL`]: `tauri.conf.json` and the renderer
 /// (`App.tsx` routes it to `AudioRecorder`) rely on this exact string.
@@ -132,7 +137,7 @@ pub fn start_panel_keepalive<R: tauri::Runtime>(app: &AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(PANEL_KEEPALIVE_INTERVAL).await;
-            for label in [PICKER_WINDOW_LABEL, HUB_WINDOW_LABEL] {
+            for label in [PICKER_WINDOW_LABEL, HUB_WINDOW_LABEL, RESULT_WINDOW_LABEL] {
                 let Some(window) = handle.get_webview_window(label) else {
                     continue;
                 };
@@ -181,6 +186,11 @@ static HUB_CREATION_LOCK: Mutex<()> = Mutex::new(());
 /// from async/worker contexts (`picker::open_picker` via the mouse hook's
 /// serial worker), never from the main thread.
 static PICKER_CREATION_LOCK: Mutex<()> = Mutex::new(());
+
+/// Serializes result-popup window (re)creation, same invariant as
+/// [`OVERLAY_CREATION_LOCK`]: [`ensure_result_window`] is only ever called
+/// from async/worker contexts, never from the main thread.
+static RESULT_CREATION_LOCK: Mutex<()> = Mutex::new(());
 
 // ---------------------------------------------------------------------------
 // Window-operation tracing
@@ -578,6 +588,13 @@ pub fn harden_picker_frame<R: tauri::Runtime>(window: &WebviewWindow<R>) {
     suppress_focus_frame(window);
 }
 
+#[cfg(target_os = "windows")]
+pub fn harden_result_frame<R: tauri::Runtime>(window: &WebviewWindow<R>) {
+    suppress_focus_frame(window);
+    strip_native_frame(window);
+    clear_dwm_window_backdrop(window);
+}
+
 /// Main-window hardening: strip only the DWM focus frame. The main window must
 /// stay focusable and interactive, so `WS_EX_NOACTIVATE` is deliberately *not*
 /// applied here. Idempotent; applied on creation and on every open path.
@@ -624,6 +641,19 @@ pub fn harden_picker_window<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Har
     disable_webview_browser_shortcuts(window)
 }
 
+/// Result floating popup hardening: focusable (`focusable(true)`, no
+/// `WS_EX_NOACTIVATE`) so the user can select text, press `Ctrl+C`, scroll and
+/// drag the header, while stripping native frame, DWM opaque backdrop and Win11
+/// blue focus border, and disabling browser accelerator keys (`F12`/`Ctrl+F`).
+pub fn harden_result_window<R: tauri::Runtime>(window: &WebviewWindow<R>) -> HardenOutcome {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window.set_focusable(true);
+        harden_window_frame(window);
+    }
+    disable_webview_browser_shortcuts(window)
+}
+
 /// Non-Windows stub: the WebView2 stale-bar mitigation is Windows-only, so
 /// there is nothing to do elsewhere.
 #[cfg(not(target_os = "windows"))]
@@ -631,6 +661,9 @@ pub fn clear_webview_ghost_titlebar<R: tauri::Runtime>(_window: &WebviewWindow<R
 
 #[cfg(not(target_os = "windows"))]
 pub fn harden_picker_frame<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
+
+#[cfg(not(target_os = "windows"))]
+pub fn harden_result_frame<R: tauri::Runtime>(_window: &WebviewWindow<R>) {}
 
 /// 关闭 WebView2 自带的浏览器级快捷键与缩放（快速插入面板用）。
 ///
@@ -851,6 +884,17 @@ pub fn harden_app_windows<R: tauri::Runtime>(app: &AppHandle<R>) {
                         std::thread::sleep(std::time::Duration::from_millis(800));
                         if let Some(win) = app.get_webview_window(PICKER_WINDOW_LABEL) {
                             let _ = harden_picker_window(&win);
+                        }
+                    });
+                }
+            }
+            RESULT_WINDOW_LABEL => {
+                if harden_result_window(&window) == HardenOutcome::NotReady {
+                    let app = app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(800));
+                        if let Some(win) = app.get_webview_window(RESULT_WINDOW_LABEL) {
+                            let _ = harden_result_window(&win);
                         }
                     });
                 }
@@ -1442,5 +1486,64 @@ fn build_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<W
     });
 
     harden_picker_window(&window);
+    Ok(window)
+}
+
+// ---------------------------------------------------------------------------
+// Selection result floating popup rebuild lifecycle
+// ---------------------------------------------------------------------------
+
+/// 获取独立选区结果浮窗（`result`），若被销毁则按需重建（仅工作 / 异步线程调用）。
+/// 与 `picker` 一样常驻保活、不空闲销毁，`CloseRequested` 仅转隐藏绝不销毁。
+pub fn ensure_result_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    let _guard = RESULT_CREATION_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(window) = app.get_webview_window(RESULT_WINDOW_LABEL) {
+        harden_result_window(&window);
+        return Some(window);
+    }
+    match build_result_window(app) {
+        Ok(window) => Some(window),
+        Err(e) => {
+            log::warn!("result window build failed ({e}); falling back to existing window");
+            let window = app.get_webview_window(RESULT_WINDOW_LABEL)?;
+            harden_result_window(&window);
+            Some(window)
+        }
+    }
+}
+
+/// 按 `tauri.conf.json` 的 `result` 条目同形重建结果浮窗（440×340、无边框、透明、
+/// 无重定向位图防白闪、置顶、不进任务栏、可聚焦但不首启夺焦、初始隐藏）。
+fn build_result_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
+    let window = tauri::WebviewWindowBuilder::new(
+        app,
+        RESULT_WINDOW_LABEL,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("芷若")
+    .inner_size(crate::result_popup::RESULT_CARD_W, crate::result_popup::RESULT_CARD_H)
+    .resizable(false)
+    .decorations(false)
+    .shadow(false)
+    .transparent(true)
+    .no_redirection_bitmap(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .focusable(true)
+    .visible(false)
+    .build()?;
+
+    let handle = window.app_handle().clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            crate::result_popup::close_result(&handle, None);
+        }
+    });
+
+    harden_result_window(&window);
     Ok(window)
 }

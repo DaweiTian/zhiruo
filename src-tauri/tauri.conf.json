@@ -72,6 +72,22 @@
         "visible": false
       },
       {
+        "label": "result",
+        "title": "芷若",
+        "width": 440,
+        "height": 340,
+        "resizable": false,
+        "decorations": false,
+        "shadow": false,
+        "transparent": true,
+        "noRedirectionBitmap": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": true,
+        "visible": false
+      },
+      {
         "label": "picker",
         "title": "芷若",
         "width": 320,

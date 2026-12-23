@@ -16,6 +16,7 @@ export type WindowKind =
   | 'overlay'
   | 'session'
   | 'hub'
+  | 'result'
   | 'picker'
   | 'background'
   | 'unknown'
@@ -25,9 +26,9 @@ export type WindowKind =
  * running inside Tauri) plus the location hash (without the leading `#`).
  *
  * A recognized label always wins; otherwise the hash routes
- * `/overlay` → overlay, `/session` → session, `/hub` → hub, `/picker` →
- * picker, empty or `/` → background (the headless recorder is the
- * browser-preview default), anything else → main.
+ * `/overlay` → overlay, `/session` → session, `/hub` → hub, `/result` →
+ * result, `/picker` → picker, empty or `/` → background (the headless
+ * recorder is the browser-preview default), anything else → main.
  */
 export function resolveWindowKind(label: string | null, hash: string): WindowKind {
   if (
@@ -35,6 +36,7 @@ export function resolveWindowKind(label: string | null, hash: string): WindowKin
     label === 'overlay' ||
     label === 'session' ||
     label === 'hub' ||
+    label === 'result' ||
     label === 'picker' ||
     label === 'background'
   ) {
@@ -43,6 +45,7 @@ export function resolveWindowKind(label: string | null, hash: string): WindowKin
   if (hash === '/overlay') return 'overlay'
   if (hash === '/session') return 'session'
   if (hash === '/hub') return 'hub'
+  if (hash === '/result') return 'result'
   if (hash === '/picker') return 'picker'
   if (!hash || hash === '/') return 'background'
   return 'main'

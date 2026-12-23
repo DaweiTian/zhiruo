@@ -21,7 +21,7 @@
 
 use crate::windowing::{
     BACKGROUND_WINDOW_LABEL, HUB_WINDOW_LABEL, MAIN_WINDOW_LABEL, OVERLAY_WINDOW_LABEL,
-    PICKER_WINDOW_LABEL, SESSION_WINDOW_LABEL,
+    PICKER_WINDOW_LABEL, RESULT_WINDOW_LABEL, SESSION_WINDOW_LABEL,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Runtime};
@@ -107,6 +107,11 @@ pub(crate) fn picker_closing<R: Runtime>(app: &AppHandle<R>, gen: u64) {
 /// 选区 hub 数据（含选区预览与 LLM 结果）：仅 hub。
 pub(crate) fn hub_update<R: Runtime>(app: &AppHandle<R>, payload: &serde_json::Value) {
     let _ = app.emit_to(HUB_WINDOW_LABEL, "hub-update", payload);
+}
+
+/// 选区结果浮窗数据（后台处理胶囊与翻译/润色/解释结果卡片）：仅 result。
+pub(crate) fn result_update<R: Runtime>(app: &AppHandle<R>, payload: &serde_json::Value) {
+    let _ = app.emit_to(RESULT_WINDOW_LABEL, "result-update", payload);
 }
 
 /// 录音器控制（start / stop / 流式收尾标记）：仅 background。

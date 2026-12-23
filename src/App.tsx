@@ -8,6 +8,7 @@ import { AudioRecorder } from './components/AudioRecorder'
 import { HUD } from './components/HUD'
 import { SessionHUD } from './components/SessionHUD'
 import { Hub } from './components/Hub'
+import { ResultPopup } from './components/ResultPopup'
 import { Picker } from './components/Picker'
 import { resolveWindowKind, type WindowKind } from './shared/window-kind'
 
@@ -53,9 +54,15 @@ function App() {
   }
 
   // Selection quick-action hub: radial menu around the resident capsule
-  // (hub window, shown & positioned by Rust on capsule right-click).
+  // (hub window, shown & positioned by Rust on capsule right-click / side button).
   if (windowKind === 'hub') {
     return <Hub />
+  }
+
+  // Independent selection result popup: translate / polish / explain results
+  // (result window — never auto-closes on blur or outside click).
+  if (windowKind === 'result') {
+    return <ResultPopup />
   }
 
   // Quick-insert picker: snippets / recent-clipboard panel (picker window,

@@ -1121,6 +1121,42 @@ html.dark .vk-seg-plate {
   }
 }
 
+/* 独立选区结果浮窗（result）：轻量处理小胶囊与完整结果卡片入场。 */
+.result-pill-enter {
+  animation: result-pill-enter 180ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+@keyframes result-pill-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.result-card-enter {
+  animation: result-card-enter 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+@keyframes result-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .result-pill-enter,
+  .result-card-enter {
+    animation: none;
+  }
+}
+
 /* ============================================================
    快速插入面板（picker）动效
    注意：窗口 show 先于 picker-update 到达，面板在动效开始前已可见——

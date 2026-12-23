@@ -225,19 +225,12 @@ pub(crate) fn read_clipboard_text() -> Result<String, String> {
     }
 }
 
-/// 写剪贴板文本（Hyprland 走 `wl-copy`，其余平台走 `arboard`）。
-/// **写入前**登记自写抑制（`clipboard::mark_self_write`）——`WM_CLIPBOARDUPDATE`
-/// 是异步通知，写成功后才登记会留抢先窗口，最坏把哨兵文本记进剪贴板历史。
-/// 写失败时基线偏高一格无害（下一个用户复制会正常入库）。
+/// 写剪贴板文本（Hyprland 走 `wl-copy`，Windows 走带真实常驻 HWND 的 Win32 写入，
+/// 其余平台走 `arboard`）。**写入前**登记自写抑制（`clipboard::mark_self_write`）
+/// ——`WM_CLIPBOARDUPDATE` 是异步通知，写成功后才登记会留抢先窗口，最坏把哨兵
+/// 文本记进剪贴板历史。写失败时基线偏高一格无害（下一个用户复制会正常入库）。
 pub(crate) fn write_clipboard_text(text: &str) -> Result<(), String> {
-    crate::clipboard::mark_self_write(text);
-    if platform::is_hyprland_session() {
-        return inject::hyprland_set_clipboard(text);
-    }
-    let mut clipboard = arboard::Clipboard::new().map_err(|e| format!("剪贴板不可用: {e}"))?;
-    clipboard
-        .set_text(text.to_string())
-        .map_err(|e| format!("写入剪贴板失败: {e}"))
+    crate::clipboard::write_clipboard_text_suppressed(text)
 }
 
 /// 模拟 Ctrl+C 把选区写入剪贴板，用哨兵 + 超时轮询判定结果。
@@ -358,7 +351,22 @@ pub async fn translate_selection<R: Runtime>(app: &AppHandle<R>) {
             );
             crate::commands::overlay_idle_later(app);
         }
-        Err(message) => {
+        Err((message, Some((original, output)))) => {
+            log::warn!("translate: {message}");
+            // 选区不可编辑或已变化未能直接替换时，把已生成的译文直接呈现在独立结果浮窗，
+            // 供用户阅读与一键复制，绝不丢失数据。
+            crate::result_popup::show_replace_fallback(
+                app,
+                SelectionAction::Translate,
+                original,
+                output,
+                message.clone(),
+            );
+            crate::events::session_error(app, &json!({ "message": message.clone() }));
+            emit_overlay(app, json!({ "status": "error", "message": message }));
+            crate::commands::overlay_idle_later_after(app, crate::commands::ERROR_FEEDBACK_MS);
+        }
+        Err((message, None)) => {
             log::warn!("translate: {message}");
             // 设置窗口的 SessionNotifications toast（既有 error 事件契约）。
             crate::events::session_error(app, &json!({ "message": message.clone() }));
@@ -372,15 +380,19 @@ pub async fn translate_selection<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// 完整编排（翻译快捷键）：动作门控 → 捕获选区 → [`run_with_text`]。
-/// 任何一步失败都带中文提示返回；剪贴板恢复由 `ClipboardGuard` 的 Drop 兜底。
-async fn run<R: Runtime>(app: &AppHandle<R>, action: SelectionAction) -> Result<String, String> {
+/// 任何一步失败都带中文提示返回；若已产出译文但无法直接替换选区，附带 `(original, output)`
+/// 供调用方弹出结果浮窗展示与复制。
+async fn run<R: Runtime>(
+    app: &AppHandle<R>,
+    action: SelectionAction,
+) -> Result<String, (String, Option<(String, String)>)> {
     let config = app
         .try_state::<AppState>()
         .map(|s| s.config.load())
         .unwrap_or_default();
 
     // 1. 功能门控：与蓝本的静默跳过不同，禁用时给出明确的去处提示。
-    gate_action(&config, action)?;
+    gate_action(&config, action).map_err(|e| (e, None))?;
 
     emit_overlay(
         app,
@@ -394,15 +406,21 @@ async fn run<R: Runtime>(app: &AppHandle<R>, action: SelectionAction) -> Result<
 
     // 3. 哨兵 + 模拟复制 + 轮询读取选区。
     let original = capture_selection(&mut guard)
-        .await?
-        .ok_or_else(|| "未选中任何文字：请先选中要处理的文本，再触发快捷键。".to_string())?;
+        .await
+        .map_err(|e| (e, None))?
+        .ok_or_else(|| {
+            (
+                "未选中任何文字：请先选中要处理的文本，再触发快捷键。".to_string(),
+                None,
+            )
+        })?;
 
     log::info!(
         "translate: captured selection ({} chars)",
         original.chars().count()
     );
 
-    run_with_text(app, action, &original, &mut guard, None).await
+    run_with_text_for_hotkey(app, action, &original, &mut guard, None).await
 }
 
 /// hub 复用的捕获入口：快照剪贴板 → 哨兵捕获选区 → 恢复剪贴板，只返回文本。
@@ -413,8 +431,8 @@ pub(crate) async fn capture_selection_text() -> Result<Option<String>, String> {
     Ok(original.filter(|text| !text.trim().is_empty()))
 }
 
-/// 仅执行翻译并返回清洗后的译文，不改动剪贴板与选区（供 Hub 预览确认后
-/// 由用户点击复制或插入，以及快捷键翻译共享调用）。
+/// 仅执行翻译并返回清洗后的译文，不改动剪贴板与选区（供 Hub 后台结果浮窗与
+/// 快捷键翻译共享调用）。
 pub(crate) async fn translate_text_only<R: Runtime>(
     app: &AppHandle<R>,
     original: &str,
@@ -444,48 +462,79 @@ pub(crate) async fn translate_text_only<R: Runtime>(
     Ok(processed)
 }
 
-/// 对已捕获的选区文本执行动作并输出（hub 润色 / 解释与翻译快捷键共用）：
-/// LLM 处理 → 改写类粘贴覆盖选区（先复查选区未变、原文进历史）。
-///
-/// `guard` 由调用方持有：改写类输出要用它写入 / 恢复剪贴板；解释类不动剪贴板。
-/// `target_language`：翻译目标语言覆盖（hub 语言选择器）；`None` 回退
-/// `config.translation.target_language`（翻译快捷键路径）。
-pub(crate) async fn run_with_text<R: Runtime>(
+/// 仅执行润色改写并返回清洗后的文本，不改动剪贴板与选区（供 Hub 后台结果浮窗使用，
+/// 即使在不可编辑区域选中文字也能安全产出、查看与复制）。
+pub(crate) async fn polish_text_only<R: Runtime>(
+    app: &AppHandle<R>,
+    original: &str,
+) -> Result<String, String> {
+    let config = app
+        .try_state::<AppState>()
+        .map(|s| s.config.load())
+        .unwrap_or_default();
+    let processed = llm::polish_text(original, &config.llm_refine)
+        .await
+        .map_err(|e| format!("润色失败：{e}"))?;
+    let processed = crate::inject::strip_control_chars(&processed);
+    if processed.trim().is_empty() {
+        return Err("处理结果为空，未写回内容，已保留原文。".into());
+    }
+    Ok(processed)
+}
+
+/// 仅执行解释说明并返回文本，不改动剪贴板与选区（供 Hub 后台结果浮窗使用）。
+pub(crate) async fn explain_text_only<R: Runtime>(
+    app: &AppHandle<R>,
+    original: &str,
+) -> Result<String, String> {
+    let config = app
+        .try_state::<AppState>()
+        .map(|s| s.config.load())
+        .unwrap_or_default();
+    let processed = llm::explain_text(original, &config.llm_refine)
+        .await
+        .map_err(|e| format!("解释失败：{e}"))?;
+    if processed.trim().is_empty() {
+        return Err("处理结果为空，已保留原文。".into());
+    }
+    Ok(processed)
+}
+
+/// 翻译快捷键专用路径：执行翻译并尝试直接替换选区；若复查未通过（选中内容不可编辑或已变化）
+/// 或模拟粘贴失败，通过真实 HWND 把译文可靠写入剪贴板，并把 `(original, processed)` 一并返回，
+/// 让调用方弹出独立结果浮窗展示与复制，绝不丢失译文。
+async fn run_with_text_for_hotkey<R: Runtime>(
     app: &AppHandle<R>,
     action: SelectionAction,
     original: &str,
     guard: &mut ClipboardGuard,
     target_language: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, (String, Option<(String, String)>)> {
     let config = app
         .try_state::<AppState>()
         .map(|s| s.config.load())
         .unwrap_or_default();
 
     let processed = match action {
-        SelectionAction::Translate => translate_text_only(app, original, target_language).await?,
+        SelectionAction::Translate => translate_text_only(app, original, target_language)
+            .await
+            .map_err(|e| (e, None))?,
         SelectionAction::Polish => llm::polish_text(original, &config.llm_refine)
             .await
-            .map_err(|e| format!("润色失败：{e}"))?,
+            .map_err(|e| (format!("润色失败：{e}"), None))?,
         SelectionAction::Explain => llm::explain_text(original, &config.llm_refine)
             .await
-            .map_err(|e| format!("解释失败：{e}"))?,
+            .map_err(|e| (format!("解释失败：{e}"), None))?,
     };
     if processed.trim().is_empty() {
-        return Err("处理结果为空，未写回内容，已保留原文。".into());
+        return Err(("处理结果为空，未写回内容，已保留原文。".into(), None));
     }
 
-    // 解释类：只返回文本，不碰选区与剪贴板。
     if !action.replaces_selection() {
         return Ok(processed);
     }
 
-    // 剥控制字符再写回（ESC 序列逐字键入终端是注入面，0.15 审计）。
     let processed = crate::inject::strip_control_chars(&processed);
-
-    // 粘贴前复查选区未变（蓝本 `confirmSelectionStillMatches`）：防止 LLM
-    // 往返期间焦点 / 选区漂移后把结果贴到错误位置。复查经哨兵覆盖剪贴板，
-    // 结果必须在复查**之后**写回。
     let recheck = capture_selection(guard).await;
     let matched = match &recheck {
         Ok(Some(current)) => {
@@ -494,31 +543,31 @@ pub(crate) async fn run_with_text<R: Runtime>(
         _ => false,
     };
 
-    // 替换类结果一律留在剪贴板（产品拍板 0.22）：选中区域可能不可编辑，
-    // 模拟粘贴看不见效果时用户可直接 Ctrl+V 手动粘贴；此后 Drop 不再恢复
-    // 原剪贴板。写入经守卫，Drop 才认得它是我们的残留。
-    guard.write_owned(&processed)?;
     guard.retain_written();
+    let processed_for_clip = processed.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = crate::clipboard::write_explicit_clipboard_text(&processed_for_clip);
+    })
+    .await;
+
     if !matched {
-        let hint = "处理结果已留在剪贴板，可手动粘贴。";
-        return Err(match recheck {
-            Ok(_) => format!(
-                "选中内容已变化或已取消，为避免误替换未写回结果，请重新选中后重试；{hint}"
-            ),
-            Err(e) => format!("复查选区失败（{e}），未写回结果；{hint}"),
-        });
+        let hint = "结果已展示在浮窗并复制到剪贴板，可直接粘贴。";
+        let msg = match recheck {
+            Ok(_) => format!("选中区域不可直接替换或已变化，{hint}"),
+            Err(e) => format!("复查选区失败（{e}），未直接替换；{hint}"),
+        };
+        return Err((msg, Some((original.to_string(), processed))));
     }
 
-    // 模拟粘贴覆盖选区 → 等 GUI 消费。失败时结果仍在剪贴板（retain_written），
-    // 错误文案点明手动粘贴去处。
     tokio::time::sleep(Duration::from_millis(CLIPBOARD_WRITE_DELAY_MS)).await;
-    inject::simulate_paste().map_err(|e| {
-        format!("模拟粘贴按键失败，未替换选区（结果已留在剪贴板，可手动粘贴）：{e}")
-    })?;
+    if let Err(e) = inject::simulate_paste() {
+        return Err((
+            format!("模拟粘贴按键失败，未替换选区（结果已复制到剪贴板）：{e}"),
+            Some((original.to_string(), processed)),
+        ));
+    }
     tokio::time::sleep(Duration::from_millis(GUI_PASTE_SETTLE_DELAY_MS)).await;
 
-    // 原文进历史（可回溯）；**粘贴成功后**再记——写史在前会在 paste 失败时
-    // 留下「已替换」孤条目（0.15 审计 LOW）。写失败不阻断输出，只记日志。
     if let Err(e) = crate::history::HistoryManager::add_selection_original(original.to_string()) {
         log::warn!("translate: record selection original failed: {e}");
     }

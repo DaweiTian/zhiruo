@@ -120,23 +120,13 @@ pub fn copy_to_clipboard_only(text: &str) -> Result<(), String> {
     if platform::is_hyprland_session() {
         return hyprland_set_clipboard(text);
     }
-    crate::clipboard::mark_self_write(text);
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))?;
-    clipboard
-        .set_text(text.to_string())
-        .map_err(|e| format!("clipboard write failed: {e}"))
+    crate::clipboard::write_clipboard_text_suppressed(text)
 }
 
 fn paste_via_clipboard(text: &str) -> Result<(), String> {
     // 自写抑制：注入用的写剪贴板不进最近剪贴板历史（自产自销）。**写入前**
     // 登记——`WM_CLIPBOARDUPDATE` 是异步通知，成功后才登记会留抢先窗口。
-    crate::clipboard::mark_self_write(text);
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))?;
-    clipboard
-        .set_text(text.to_string())
-        .map_err(|e| format!("clipboard write failed: {e}"))?;
+    crate::clipboard::write_clipboard_text_suppressed(text)?;
 
     thread::sleep(Duration::from_millis(40));
 
@@ -158,15 +148,12 @@ fn paste_via_hyprland(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Write text into the Wayland clipboard via `wl-copy --sensitive` (Hyprland).
-/// Public so the selection-translation flow (translate.rs) can set / restore
-/// clipboard contents on the same path paste uses. 写入前登记自写抑制
-/// （同 [`paste_via_clipboard`] 的理由）。
-pub fn hyprland_set_clipboard(text: &str) -> Result<(), String> {
+/// Write text into the Wayland clipboard via `wl-copy --sensitive` (Hyprland)
+/// without registering self-write suppression (callers manage `mark_self_write`).
+pub(crate) fn hyprland_set_clipboard_no_mark(text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::process::Stdio;
 
-    crate::clipboard::mark_self_write(text);
     let mut child = Command::new("wl-copy")
         .arg("--sensitive")
         .env("XDG_SESSION_TYPE", "wayland")
@@ -186,6 +173,15 @@ pub fn hyprland_set_clipboard(text: &str) -> Result<(), String> {
         return Err("wl-copy failed".into());
     }
     Ok(())
+}
+
+/// Write text into the Wayland clipboard via `wl-copy --sensitive` (Hyprland).
+/// Public so the selection-translation flow (translate.rs) can set / restore
+/// clipboard contents on the same path paste uses. 写入前登记自写抑制
+/// （同 [`paste_via_clipboard`] 的理由）。
+pub fn hyprland_set_clipboard(text: &str) -> Result<(), String> {
+    crate::clipboard::mark_self_write(text);
+    hyprland_set_clipboard_no_mark(text)
 }
 
 /// Ctrl on Windows/Linux, Cmd on macOS.

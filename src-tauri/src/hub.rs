@@ -10,41 +10,32 @@
 //!
 //! 窗口定位：整只窗口钳进锚点所在屏幕的工作区（[`crate::commands::OverlayFrame`]），
 //! **圆环仍锚定环心**——环心相对窗口的偏移（`ringCenter`，webview CSS px）
-//! 随 `hub-update` 载荷下发，渲染层据此偏移圆环 SVG。贴边时窗口不再半出屏，
-//! 状态文字 / 结果卡片始终完整可见（旧布局把文字裁进屏外）。
+//! 随 `hub-update` 载荷下发，渲染层据此偏移圆环 SVG。
 //!
 //! 时序：唤出 → 落位显窗（仅轻提醒胶囊形态）→ 哨兵捕获选区（`translate::capture_selection_text`，文本
 //! 暂存 [`HUB_SELECTION`]）→ **有选区才展开圆环**（ready，选区预览随行）；选区
 //! 为空 / 捕获失败 / 选区任务占用**不弹圆环**，只留 0.5s 的锚点旁轻提醒后自动
 //! 收窗（[`start_notice`]），用户可立即重试（会话已回滚，侧键是打开而非 toggle
-//! 收起）。动作点击后走 `translate::run_with_text` 输出；翻译动作先由渲染层出
-//! 目标语言选择器，语言随 `run_selection_hub_action` 的 `target_language` 透传。
-//! 捕获放在打开时而不是点击时，是为了当场给出「未检测到选区」提示与选区预览；
-//! 改写类输出前 `run_with_text` 会复查选区未变，选区漂移绝不误替换。
-//! 解释类结果文案长：出结果前把窗口放大到 [`HUB_CARD_WINDOW_SIZE`]（[`set_card_mode`]），
-//! 结果卡片才有完整视口；下次打开复位回 [`HUB_WINDOW_SIZE`]。
-//! 捕获与动作都持有 `translate::BusyGuard`，与翻译快捷键共用同一把互斥。
+//! 收起）。
 //!
-//! **翻译预览确认（0.23.9）**：Hub 翻译不再直接返回插进目标应用，而是先调
-//! `translate::translate_text_only`（不碰剪贴板与选区）暂存 `(gen, original, translated)`
-//! 并放大窗口展示翻译结果卡片，由用户点击「复制」或「插入」（`confirm_translate_insert`）
-//! 后再决定是否粘贴；解释说明沿用同一结果卡片形态（Markdown + 复制/关闭），
-//! 润色改写与翻译快捷键仍保持直接替换行为。
+//! **点击动作立即关闭 Hub + 独立结果浮窗（0.25）**：用户在 Hub 点击「翻译」（选完目标语言）/
+//! 「润色改写」/「解释说明」后，Hub 圆环**立即自动关闭**（不再以半透明圆环挂在屏幕上干等模型返回），
+//! 后台交由 [`crate::result_popup::spawn_background_action`] 独立执行 LLM 交互，结果返回后在独立
+//! 浮窗（`result` 窗口）中展示——失焦不自动关闭、点外不自动关闭，用户显式关闭才收起，绝不丢数据。
 //!
 //! 开关时序照 `picker.rs` 的代际纪律：打开序列由 [`OPEN_LOCK`] 串行（hub
 //! 打开既走鼠标 worker spawn 又走命令，tokio 多线程会并行，不串行的话两次
 //! 打开会交错 place/show、环心互相覆盖）；每次打开发代际（`SESSION`），
-//! 捕获迟到结果与「已替换」延迟收起都带代际条件，连按侧键的
-//! 收起 → 重开交错不会被陈旧收尾误伤。
+//! 捕获迟到结果都带代际条件，连按侧键的收起 → 重开交错不会被陈旧收尾误伤。
 //!
-//! 收起路径：结果卡片关闭按钮 / 面板背景点击（渲染层）、替换成功后的延时收起、
-//! 以及 Windows `mouse.rs` 全局鼠标钩子的「点外收起」（任意按键落在 hub /
-//! 胶囊窗口之外即 [`close_hub`]；hub 非激活窗口收不到 blur，只能靠钩子）。
+//! 收起路径：动作点击后立即自动关闭、面板背景点击 / 右键（渲染层）、
+//! 以及 Windows `mouse.rs` 全局鼠标钩子的「点外收起」（仅作用于 hub 圆环本身，
+//! **绝不影响独立结果浮窗 `result`**）。
 //!
 //! 窗口生命周期归 `windowing`（[`windowing::ensure_hub_window`]）；本模块只做
-//! 编排与 `hub-update` 事件。失败路径一律 emit 可见中文提示，不静默吞错。
+//! 编排与 `hub-update` 事件。前置校验失败路径一律 emit 可见中文提示，不静默吞错。
 
-use crate::translate::{self, BusyGuard, ClipboardGuard, SelectionAction};
+use crate::translate::{self, BusyGuard, SelectionAction};
 use crate::windowing::HUB_WINDOW_LABEL;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -53,13 +44,6 @@ use tauri::{AppHandle, Manager, Runtime};
 
 /// hub 窗口逻辑尺寸（正方形）：圆环面板形态（三扇区 + 浮动信息）。
 pub const HUB_WINDOW_SIZE: f64 = 260.0;
-
-/// 解释结果卡片形态的窗口逻辑尺寸：解释文案长，260 视口（旧卡片 150px 滚动区）
-/// 显示不完整；出结果前把窗口放大到此尺寸，下次打开复位回 [`HUB_WINDOW_SIZE`]。
-pub const HUB_CARD_WINDOW_SIZE: f64 = 420.0;
-
-/// 替换成功后「已替换」提示的停留时长，随后自动收起 hub。
-const DONE_FLASH_MS: u64 = 900;
 
 /// 「未检测到选区」轻提醒停留时长（产品定的 0.5s，原先 2s 偏长），随后自动藏窗。
 const NOTICE_EMPTY_MS: u64 = 500;
@@ -74,7 +58,7 @@ static HUB_OPEN: AtomicBool = AtomicBool::new(false);
 static HUB_SELECTION: Mutex<Option<String>> = Mutex::new(None);
 /// 环心相对 hub 窗口左上角的偏移（webview CSS px），每次 [`open_hub`] 落位后写入。
 static HUB_RING_CENTER: Mutex<(f64, f64)> = Mutex::new(RING_CENTER_DEFAULT);
-/// 最近一次落位的锚点（物理像素）：结果卡片放大窗口时按原锚点重新钳位。
+/// 最近一次落位的锚点（物理像素）：传递给结果浮窗用于舒适落位。
 static HUB_ANCHOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
 /// 轻提醒代际：[`start_notice`] 发号，[`open_hub`] 认领会话时加号废掉挂起的
 /// 自动藏窗定时器——提醒期间侧键重开，陈旧定时器绝不把新窗口藏掉。
@@ -89,15 +73,11 @@ pub enum HubAnchor {
     Pointer,
 }
 
-/// hub 会话状态。一把小锁只动字段（开关 / 代际 / 锚点类型），锁内不碰
+/// hub 会话状态。一把小锁只动字段（开关 / 代际 / 锚点类型 / 前台快照），锁内不碰
 /// 窗口 / 磁盘 / Win32（[`crate::picker`] 的 `PickerSession` 同一纪律）。
-///
-/// **代际**（`open_gen`，0 = 关闭）让跨线程收尾只作用于自己那一代：捕获
-/// 迟到结果、「已替换」延迟收起都带代际条件，连按侧键的收起 → 重开交错
-/// 不会被陈旧收尾误伤（`picker.rs` 代际守卫同一回归面）。
 struct HubSession {
     open_gen: u64,
-    /// 打开 hub 前的前台窗口（`hwnd`，Windows）；确认插入时仅在 hub 自身意外持焦时保底还焦。
+    /// 打开 hub 前的前台窗口（`hwnd`，Windows）；透传给结果浮窗的「插入 / 替换」还焦使用。
     prev_foreground: isize,
     /// 跟随胶囊吸附边（仅 [`HubAnchor::Capsule`]）；鼠标锚点恒 false。
     follow_capsule_dock: bool,
@@ -108,16 +88,6 @@ static SESSION: Mutex<HubSession> = Mutex::new(HubSession {
     prev_foreground: 0,
     follow_capsule_dock: true,
 });
-
-/// 翻译预览卡片暂存结果：`(open_gen, original, translated)`。
-/// 点「插入」时按代际单次消费（失败恢复以支持重试），关闭/重开/回滚时清空。
-static HUB_TRANSLATE_RESULT: Mutex<Option<(u64, String, String)>> = Mutex::new(None);
-
-fn lock_hub_translate_result() -> std::sync::MutexGuard<'static, Option<(u64, String, String)>> {
-    HUB_TRANSLATE_RESULT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
 
 /// 代际发号器（0 保留给「关闭」，从 1 起）。
 static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
@@ -283,7 +253,6 @@ pub async fn open_hub<R: Runtime>(
         session.open_gen
     };
     *lock_hub_selection() = None;
-    *lock_hub_translate_result() = None;
 
     let mut window = match crate::windowing::ensure_hub_window(app) {
         Some(window) => window,
@@ -295,7 +264,7 @@ pub async fn open_hub<R: Runtime>(
             return;
         }
     };
-    // 绝不把 hub 或 picker 自身记为 prev_foreground。
+    // 绝不把 hub / picker / result 自身记为 prev_foreground；打开 hub 绝不动结果浮窗。
     let exclude_fg = |label: &str| {
         app.get_webview_window(label)
             .and_then(|w| w.hwnd().ok())
@@ -304,7 +273,10 @@ pub async fn open_hub<R: Runtime>(
     };
     let hub_hwnd = exclude_fg(HUB_WINDOW_LABEL);
     let picker_hwnd = exclude_fg(crate::windowing::PICKER_WINDOW_LABEL);
-    if initial_fg != 0 && (initial_fg == hub_hwnd || initial_fg == picker_hwnd) {
+    let result_hwnd = exclude_fg(crate::windowing::RESULT_WINDOW_LABEL);
+    if initial_fg != 0
+        && (initial_fg == hub_hwnd || initial_fg == picker_hwnd || initial_fg == result_hwnd)
+    {
         let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
         if session.open_gen == gen && session.prev_foreground == initial_fg {
             session.prev_foreground = 0;
@@ -400,27 +372,6 @@ fn commit_selection_if(gen: u64, text: Option<String>) -> bool {
     true
 }
 
-fn commit_translate_if_slot(
-    slot: &mut Option<(u64, String, String)>,
-    gen: u64,
-    original: String,
-    translated: String,
-) {
-    *slot = Some((gen, original, translated));
-}
-
-/// 代际条件写入暂存译文：仍属本代才写（锁序 `SESSION` → `HUB_TRANSLATE_RESULT`）。
-/// 避免关闭/重开交错把陈旧译文写回槽位，或把旧代际结果错标到新代际事件上。
-fn commit_translate_result_if(gen: u64, original: String, translated: String) -> bool {
-    let session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
-    if session.open_gen != gen {
-        return false;
-    }
-    let mut slot = lock_hub_translate_result();
-    commit_translate_if_slot(&mut slot, gen, original, translated);
-    true
-}
-
 /// 打开序列尾部的竞态复查：仍是本代 → 继续；已关 → 藏窗收场；已换新一代
 /// （收起后立刻重开）→ 窗口归新一代所有，这里绝不动它的可见性。
 fn open_still_current<R: Runtime>(window: &tauri::WebviewWindow<R>, gen: u64) -> bool {
@@ -439,10 +390,9 @@ fn open_still_current<R: Runtime>(window: &tauri::WebviewWindow<R>, gen: u64) ->
 
 /// 落位 + 硬化 + show（open 的公共尾段；销毁竞态重试路径复用同一套动作）。
 ///
-/// 打开序列一律从圆环尺寸起手（上一轮结果卡片可能把窗口放大到
-/// [`HUB_CARD_WINDOW_SIZE`]），且捕获阶段只有轻提醒胶囊：整窗点穿
+/// 打开序列一律从圆环尺寸起手，且捕获阶段只有轻提醒胶囊：整窗点穿
 /// （`set_ignore_cursor_events`），不挡用户对下层应用的操作；展开圆环
-/// （ready）/ 结果卡片时再收回来接管点击。`set_size` 只改尺寸不动位置，
+/// （ready）时再收回来接管点击。`set_size` 只改尺寸不动位置，
 /// 随后的 [`place_hub_window`] 按锚点重摆。
 fn place_show_hub<R: Runtime>(
     app: &AppHandle<R>,
@@ -468,11 +418,10 @@ fn rollback_open(gen: u64) {
         HUB_OPEN.store(false, Ordering::SeqCst);
         drop(session);
         *lock_hub_selection() = None;
-        *lock_hub_translate_result() = None;
     }
 }
 
-/// 当前会话代际（0 = 关闭）。开序列与延迟收起的代际条件快照用。
+/// 当前会话代际（0 = 关闭）。开序列的代际条件快照用。
 fn current_generation() -> u64 {
     SESSION
         .lock()
@@ -509,33 +458,24 @@ fn start_notice<R: Runtime>(app: &AppHandle<R>, status: &str, extra: Value, dwel
     });
 }
 
-/// 结果卡片形态切换：放大 / 复位 hub 窗口并按原锚点重新钳位（`set_size` 只改
-/// 尺寸不动位置，不重摆的话卡片会朝右下角长出工作区）。
-fn set_card_mode<R: Runtime>(app: &AppHandle<R>, window: &tauri::WebviewWindow<R>, card: bool) {
-    let size = if card {
-        HUB_CARD_WINDOW_SIZE
-    } else {
-        HUB_WINDOW_SIZE
-    };
-    let _ = window.set_size(tauri::LogicalSize::new(size, size));
-    let anchor = *HUB_ANCHOR
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((cx, cy)) = anchor {
-        place_hub_window(app, window, (cx, cy));
-    }
-}
-
-/// 动作点击入口：对已捕获的选区执行动作并输出。
+/// 动作点击入口（翻译 / 润色改写 / 解释说明）：
+/// 1. 前置校验（动作合法性、选区存在、翻译开关与 LLM 配置完整）；
+///    校验失败时留在 Hub 原位展示错误提示（不误关、不假装执行）。
+/// 2. 校验通过：**立刻关闭 Hub 圆环窗口**（不再以半透明圆环挂在屏幕上干等），
+///    把原文、目标语言、先前前台窗口与锚点交给 [`crate::result_popup::spawn_background_action`]
+///    在后台执行 LLM 交互，返回后弹出独立结果浮窗（失焦不自动关闭）。
 ///
 /// `target_language`：翻译动作的目标语言（渲染层语言选择器）；`None` 或空串
-/// 回退 `config.translation.target_language`（见 `translate::run_with_text`）。
-pub async fn run_hub_action<R: Runtime>(
+/// 回退 `config.translation.target_language`。
+pub fn run_hub_action<R: Runtime>(
     app: &AppHandle<R>,
     action_raw: &str,
     target_language: Option<String>,
 ) {
     let gen = current_generation();
+    if gen == 0 {
+        return;
+    }
     let action = match SelectionAction::parse(action_raw) {
         Ok(action) => action,
         Err(message) => {
@@ -585,201 +525,40 @@ pub async fn run_hub_action<R: Runtime>(
         return;
     }
 
-    hub_status(app, "processing", json!({ "action": action_raw }));
+    // 在关闭 Hub 之前快照原目标前台窗口与锚点，供结果浮窗落位与后续「插入 / 替换」还焦使用。
+    let (prev_foreground, anchor) = {
+        let session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
+        let anchor = *HUB_ANCHOR
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (session.prev_foreground, anchor)
+    };
 
-    if action == SelectionAction::Translate {
-        let translated = translate::translate_text_only(app, &original, target_language.as_deref()).await;
-        // 动作期间可能已被收起或换代（点外收起 → 侧键重开）：迟到结果不下发。
-        if current_generation() != gen {
-            return;
-        }
-        match translated {
-            Ok(output) => {
-                log::info!("hub: translate ready ({} chars)", output.chars().count());
-                if !commit_translate_result_if(gen, original, output.clone()) {
-                    return;
-                }
-                if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
-                    set_card_mode(app, &window, true);
-                }
-                hub_status(
-                    app,
-                    "result",
-                    json!({ "result": output, "action": action_raw }),
-                );
-            }
-            Err(message) => {
-                log::warn!("hub: translate failed: {message}");
-                hub_status(app, "error", json!({ "message": message }));
-            }
-        }
-        return;
-    }
+    // 核心体验优化：点击动作后 Hub 圆环立刻自动关闭，绝不半透明挂在屏幕上等模型！
+    close_hub(app);
+    // 后台 LLM 调用（translate_text_only / polish_text_only / explain_text_only）
+    // 完全不触碰剪贴板与选区，释放 BusyGuard 让用户在等待期间也能继续使用系统。
+    drop(_busy);
 
-    let mut guard = ClipboardGuard::capture();
-    let outcome = translate::run_with_text(
+    crate::result_popup::spawn_background_action(
         app,
         action,
-        &original,
-        &mut guard,
-        target_language.as_deref(),
-    )
-    .await;
-
-    // 动作期间可能已被收起或换代（点外收起 → 侧键重开）：迟到结果不下发，
-    // 不把陈旧状态盖到新会话头上（代际纪律同捕获尾巴）。
-    if current_generation() != gen {
-        return;
-    }
-
-    match outcome {
-        Ok(output) => {
-            if action.replaces_selection() {
-                log::info!("hub: {action:?} replaced selection");
-                hub_status(app, "done", json!({ "action": action_raw }));
-                close_hub_later(app, gen, DONE_FLASH_MS);
-            } else {
-                log::info!("hub: {action:?} produced explanation");
-                // 解释结果文案长：先放大窗口再下发结果，卡片才有完整视口。
-                if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
-                    set_card_mode(app, &window, true);
-                }
-                hub_status(
-                    app,
-                    "result",
-                    json!({ "result": output, "action": action_raw }),
-                );
-            }
-        }
-        Err(message) => {
-            log::warn!("hub: {action:?} failed: {message}");
-            hub_status(app, "error", json!({ "message": message }));
-        }
-    }
+        original,
+        target_language,
+        prev_foreground,
+        anchor,
+    );
 }
 
-/// 从暂存槽按代际取出译文（纯逻辑：拒绝 `gen == 0` 与代际不匹配，命中后单次消费）。
-fn take_matching_translate(
-    slot: &mut Option<(u64, String, String)>,
-    gen: u64,
-) -> Option<(String, String)> {
-    if gen == 0 {
-        return None;
-    }
-    if let Some((staged_gen, _, _)) = slot.as_ref() {
-        if *staged_gen == gen {
-            let (_, original, translated) = slot.take()?;
-            return Some((original, translated));
-        }
-    }
-    None
-}
-
-/// 按代际取出暂存译文（单次消费，兼作防双击重入守卫）。
-fn take_translate_result(gen: u64) -> Option<(String, String)> {
-    let mut slot = lock_hub_translate_result();
-    take_matching_translate(&mut slot, gen)
-}
-
-/// 用户在翻译结果卡片点击「插入」后的确认入口：
-/// 按代际取出暂存译文 → 仅当焦点意外落在 hub 自身时还焦 → 粘贴到当前焦点应用
-/// → 原文写历史 → 展示「已插入」轻提示后延时收起。
-/// 注入失败时若代际未变则放回暂存译文，保留复制与重试能力。
-pub async fn confirm_translate_insert<R: Runtime>(
-    app: &AppHandle<R>,
-    gen: u64,
-) -> Result<(), String> {
-    if gen == 0 || current_generation() != gen {
-        return Ok(());
-    }
-    let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) else {
-        return Err("快捷动作面板窗口不可用。".to_string());
-    };
-    let Some((original, translated)) = take_translate_result(gen) else {
-        return Ok(());
-    };
-
-    // 防御性还焦：hub 为 WS_EX_NOACTIVATE 正常不抢焦点；仅当前台意外仍落在 hub 自身时归还。
-    let prev_fg = SESSION
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .prev_foreground;
-    if prev_fg != 0 {
-        let hub_hwnd = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
-        if hub_hwnd != 0 && crate::picker::current_foreground() == hub_hwnd {
-            let restored = tokio::task::spawn_blocking(move || {
-                crate::picker::restore_foreground_hwnd(prev_fg)
-            })
-            .await
-            .unwrap_or(false);
-            if !restored {
-                commit_translate_result_if(gen, original, translated);
-                return Err("无法切回目标窗口，请重试。".to_string());
-            }
-        }
-    }
-
-    tokio::time::sleep(std::time::Duration::from_millis(35)).await;
-    if current_generation() != gen {
-        return Ok(());
-    }
-
-    let inject_mode = app
-        .try_state::<crate::state::AppState>()
-        .map(|s| s.config.load().inject.mode)
-        .unwrap_or_else(|| "auto".to_string());
-    let translated_for_inject = translated.clone();
-    let outcome = tokio::task::spawn_blocking(move || {
-        crate::inject::inject_text_with_mode(&translated_for_inject, &inject_mode)
-    })
-    .await
-    .unwrap_or_else(|_| Err("插入任务异常中断。".to_string()));
-
-    let copied_only = match outcome {
-        Ok(crate::inject::InjectOutcome::Injected) => false,
-        Ok(crate::inject::InjectOutcome::Copied) => {
-            crate::events::inject_fallback(app, &json!({ "reason": "copied" }));
-            true
-        }
-        Err(e) => {
-            commit_translate_result_if(gen, original, translated);
-            log::warn!("hub: confirmed translate inject failed: {e}");
-            return Err(e);
-        }
-    };
-
-    // 留出短暂 GUI 消费时间再收起卡片；原文入史放 spawn_blocking 避免同步磁盘 I/O 阻塞异步线程。
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Err(e) = crate::history::HistoryManager::add_selection_original(original) {
-            log::warn!("hub: record selection original failed: {e}");
-        }
-    })
-    .await;
-    if current_generation() == gen {
-        log::info!("hub: confirmed translate inserted into focused app (copied_only={copied_only})");
-        hub_status(
-            app,
-            "done",
-            json!({
-                "action": "translate",
-                "confirmed": true,
-                "copiedOnly": copied_only,
-            }),
-        );
-        close_hub_later(app, gen, if copied_only { 1500 } else { 600 });
-    }
-    Ok(())
-}
-
-/// 收起 hub：隐藏窗口、清掉暂存选区与暂存译文。幂等，任意路径可调。
+/// 收起 hub：隐藏窗口、清掉暂存选区。幂等，任意路径可调。
+/// 绝不影响独立结果浮窗 `result`。
 pub fn close_hub<R: Runtime>(app: &AppHandle<R>) {
     close_generation(app, None);
 }
 
 /// 代际条件收起（`picker.rs` 的 `close_generation` 同一纪律）：`want =
-/// Some(gen)` 只收那一代（「已替换」延迟收起），`None` 无条件收。收不动时
-/// （会话已关 / 已换代）什么都不做——陈旧收尾绝不动新一代会话。
+/// Some(gen)` 只收那一代，`None` 无条件收。收不动时（会话已关 / 已换代）
+/// 什么都不做——陈旧收尾绝不动新一代会话。
 fn close_generation<R: Runtime>(app: &AppHandle<R>, want: Option<u64>) {
     {
         let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
@@ -797,7 +576,6 @@ fn close_generation<R: Runtime>(app: &AppHandle<R>, want: Option<u64>) {
         HUB_OPEN.store(false, Ordering::SeqCst);
     }
     *lock_hub_selection() = None;
-    *lock_hub_translate_result() = None;
     if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
         if window.is_visible().unwrap_or(false) {
             if let Err(e) = window.hide() {
@@ -807,33 +585,14 @@ fn close_generation<R: Runtime>(app: &AppHandle<R>, want: Option<u64>) {
     }
 }
 
-/// 替换成功后短暂展示「已替换」再收起：带代际条件，延迟期间用户若
-/// 收起 → 重开，陈旧定时器不会把新会话关掉。
-fn close_hub_later<R: Runtime>(app: &AppHandle<R>, gen: u64, delay_ms: u64) {
-    let app = app.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-        close_generation(&app, Some(gen));
-    });
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{commit_translate_if_slot, take_matching_translate};
-
     #[test]
-    fn translate_slot_commit_and_take_round_trip_with_gen_guard() {
-        let mut slot = None;
-        commit_translate_if_slot(&mut slot, 7, "hello".to_string(), "你好".to_string());
-        assert_eq!(take_matching_translate(&mut slot, 0), None);
-        assert_eq!(take_matching_translate(&mut slot, 6), None);
-        assert!(slot.is_some(), "stale gen must not consume staged translate");
-
-        assert_eq!(
-            take_matching_translate(&mut slot, 7),
-            Some(("hello".to_string(), "你好".to_string()))
-        );
-        assert!(slot.is_none());
-        assert_eq!(take_matching_translate(&mut slot, 7), None);
+    fn hub_action_labels_parse_all_three_actions() {
+        use crate::translate::SelectionAction;
+        assert_eq!(SelectionAction::parse("translate"), Ok(SelectionAction::Translate));
+        assert_eq!(SelectionAction::parse("polish"), Ok(SelectionAction::Polish));
+        assert_eq!(SelectionAction::parse("explain"), Ok(SelectionAction::Explain));
+        assert!(SelectionAction::parse("unknown").is_err());
     }
 }

@@ -16,6 +16,7 @@ mod platform;
 mod refine_prompt;
 #[cfg(test)]
 mod refine_eval;
+mod result_popup;
 mod state;
 mod stats;
 mod translate;
@@ -123,6 +124,9 @@ pub fn run() {
                         windowing::harden_overlay_window(&win);
                     } else if label == windowing::PICKER_WINDOW_LABEL {
                         windowing::harden_picker_frame(&win);
+                    } else if label == windowing::RESULT_WINDOW_LABEL {
+                        // 仅重申焦点边框 / DWM 背板抑制；失焦（focused=false）绝不关闭结果浮窗。
+                        windowing::harden_result_frame(&win);
                     }
                 }
                 // NOTE: the focus path used to run `clear_capsule_ghost_titlebars`
@@ -177,6 +181,12 @@ pub fn run() {
                     api.prevent_close();
                     picker::close_picker(window.app_handle());
                 }
+            } else if window.label() == windowing::RESULT_WINDOW_LABEL {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    // 结果浮窗绝不销毁：Alt+F4 / WM_CLOSE 仅转隐藏并清理结果状态。
+                    api.prevent_close();
+                    result_popup::close_result(window.app_handle(), None);
+                }
             }
         })
         .setup(|app| {
@@ -224,6 +234,7 @@ pub fn run() {
             // 钩子 / 跨平台轮询 / 敏感过滤 / 延时清空 / TTL）。
             mouse::set_picker_side_buttons(config.picker.enabled);
             mouse::set_hub_side_buttons(config.picker.hub_button_mask());
+            clipboard::init_app_handle(app.handle());
             {
                 let handle = app.handle().clone();
                 clipboard::set_on_expired_callback(Box::new(move || {
@@ -244,13 +255,13 @@ pub fn run() {
             // 定位 / show 的轻活，不会被 WebView 创建堵住——worker 一旦阻塞，
             // 中键 PTT 的弹跳窗时序与 Disable 立即停止的语义都会失真。
             // 窗口创建必须离开主线程（wry#583），独立线程预热最稳。
-            // hub 侧键走 async spawn，但 hub 窗口同样预建：首开的 WebView
-            // 创建会让捕获时序变慢，显隐抖动也难看。
+            // hub 与 result 结果浮窗同样预建：后台模型返回出结果时即刻呈现、无冷启动延迟。
             {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     crate::windowing::ensure_picker_window(&handle);
                     crate::windowing::ensure_hub_window(&handle);
+                    crate::windowing::ensure_result_window(&handle);
                 });
             }
             // The HUD capsule is an always-on standby launcher now. The show
@@ -304,8 +315,12 @@ pub fn run() {
             commands::open_selection_hub,
             commands::close_selection_hub,
             commands::run_selection_hub_action,
-            commands::confirm_hub_translate_insert,
             commands::copy_text,
+            commands::get_result_state,
+            commands::close_result_popup,
+            commands::cancel_result_job,
+            commands::insert_result_content,
+            commands::mark_result_user_moved,
             commands::get_picker_data,
             commands::close_picker_panel,
             commands::picker_ready,

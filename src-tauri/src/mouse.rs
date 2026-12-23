@@ -874,6 +874,7 @@ mod win {
         [
             crate::windowing::OVERLAY_WINDOW_LABEL,
             crate::windowing::HUB_WINDOW_LABEL,
+            crate::windowing::RESULT_WINDOW_LABEL,
             crate::windowing::PICKER_WINDOW_LABEL,
         ]
         .iter()
@@ -893,6 +894,10 @@ mod win {
     /// [`crate::hub::is_open`] on the worker: the hub may have closed on its
     /// own between the hook's enqueue and this decision. The same press also
     /// dismisses an open quick-insert picker (same popup-menu discipline).
+    ///
+    /// **INVARIANT**: The selection result floating popup (`result`) is NEVER
+    /// closed on outside click — the user closes it explicitly via its close
+    /// button so background translation / polish / explanation data is never lost.
     fn handle_outside_press(root_hwnd: isize) {
         let Some(app) = APP.get() else {
             return;

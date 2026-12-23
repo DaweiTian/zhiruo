@@ -63,15 +63,9 @@ export interface SetConfigResult {
 
 /** `hub-update` 事件载荷（Rust `hub::emit_hub`，选区快捷动作面板状态流）。 */
 export interface HubUpdatePayload {
-  status: 'capturing' | 'empty' | 'ready' | 'processing' | 'done' | 'result' | 'error'
-  /** 当前动作 id（processing / done / result 时携带）：`translate` / `polish` / `explain`。 */
-  action?: string
-  /** 会话代际（Rust `open_gen`）：翻译结果卡片确认「插入」时带回给 Rust 校验。 */
+  status: 'capturing' | 'empty' | 'ready' | 'error'
+  /** 会话代际（Rust `open_gen`）。 */
   gen?: number
-  /** 翻译确认插入完成（done 携带）：居中展示结果提示，不闪圆环。 */
-  confirmed?: boolean
-  /** 仅写入剪贴板未直接粘贴（done 携带，如 `inject.mode = "clipboard"`）：提示手动粘贴。 */
-  copiedOnly?: boolean
   /** 胶囊贴边；`null` / 缺省 = 自由悬浮（完整圆环）。 */
   dockEdge?: OverlayEdge | null
   /**
@@ -81,8 +75,6 @@ export interface HubUpdatePayload {
   ringCenter?: { x: number; y: number }
   /** 选区预览（ready 时携带，最多 80 字符）。 */
   preview?: string
-  /** 解释说明 / 翻译预览结果文本（result 时携带）。 */
-  result?: string
   /** 失败提示（error 时携带）。 */
   message?: string
   /**
@@ -90,6 +82,29 @@ export interface HubUpdatePayload {
    * 胶囊，**不画圆环**。空选区不再弹出无作用的圆环浮窗，0.5s 后自动收窗。
    */
   notice?: boolean
+}
+
+/** `result-update` 事件载荷（Rust `result_popup`，独立结果浮窗状态流）。 */
+export interface ResultUpdatePayload {
+  phase: 'hidden' | 'processing' | 'ready' | 'error'
+  /** 独立任务代际（与 Hub 的 `open_gen` 解耦）。 */
+  jobId?: number
+  /** 当前动作 id：`translate` / `polish` / `explain`。 */
+  action?: string
+  /** 翻译目标语言（翻译动作时携带，用于标题徽章展示）。 */
+  targetLanguage?: string | null
+  /** 触发本次动作的原选中文本（保留过程数据）。 */
+  original?: string
+  /** 翻译 / 润色 / 解释结果正文（phase = ready 时携带）。 */
+  content?: string
+  /** 失败提示（phase = error 时携带）。 */
+  message?: string
+  /** 额外状态说明（如快捷键替换失败转入结果浮窗的提示）。 */
+  note?: string
+  /** 是否提供「插入 / 替换」按钮（translate / polish 为 true，explain 为 false）。 */
+  canInsert?: boolean
+  /** 保留旧结果的同时后台正在执行新任务（顶栏轻量提示，不清空旧结果）。 */
+  processingInBackground?: boolean
 }
 
 /** 最近剪贴板条目（自建环形缓冲，最新在前）。 */
@@ -325,9 +340,9 @@ export const tauriApi = {
   translateText: (text: string, targetLanguage: string) =>
     invoke<string>('translate_text', { text, targetLanguage }),
 
-  // Selection quick-action hub (right-click on the resident capsule).
+  // Selection quick-action hub (right-click on the resident capsule / mouse side button).
   // `center` = 可见胶囊中心（物理像素，渲染层测量）；缺省时 Rust 回退
-  // overlay 窗口中心。
+  // overlay 窗口中心。点击动作后 Hub 立即关闭，结果交由独立 result 浮窗展示。
   openSelectionHub: (center?: { x: number; y: number }) =>
     invoke('open_selection_hub', {
       centerX: center?.x ?? null,
@@ -337,10 +352,18 @@ export const tauriApi = {
   /** `targetLanguage` 仅翻译动作：hub 语言选择器选定的目标语言（可选）。 */
   runSelectionHubAction: (action: string, targetLanguage?: string) =>
     invoke('run_selection_hub_action', { action, targetLanguage: targetLanguage ?? null }),
-  /** Hub 翻译结果卡片确认「插入」：按代际把暂存译文注入当前焦点应用并收起卡片。 */
-  confirmHubTranslateInsert: (gen: number) => invoke<void>('confirm_hub_translate_insert', { gen }),
-  copyText: (text: string) => invoke('copy_text', { text }),
+  copyText: (text: string) => invoke<void>('copy_text', { text }),
   onHubUpdate: (cb: (payload: HubUpdatePayload) => void): Unsub => listenAsync('hub-update', cb),
+
+  // Independent selection result floating popup (`result` window — never auto-closes on blur).
+  getResultState: () => invoke<ResultUpdatePayload>('get_result_state'),
+  closeResultPopup: (jobId?: number) =>
+    invoke<void>('close_result_popup', { jobId: jobId ?? null }),
+  cancelResultJob: (jobId: number) => invoke<void>('cancel_result_job', { jobId }),
+  insertResultContent: (jobId: number) => invoke<string>('insert_result_content', { jobId }),
+  markResultUserMoved: () => invoke<void>('mark_result_user_moved'),
+  onResultUpdate: (cb: (payload: ResultUpdatePayload) => void): Unsub =>
+    listenAsync('result-update', cb),
 
   // Quick-insert picker (mouse side buttons X1/X2).
   // `picker-update` 可能先于渲染层监听器到达（面板首开竞态），挂载时拉

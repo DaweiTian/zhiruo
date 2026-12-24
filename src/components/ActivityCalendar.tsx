@@ -1,19 +1,22 @@
 /**
- * GitHub 式活跃日历：近 53 周 × 周一..周日 的字符数热力网格。
+ * GitHub 式活跃日历：近 53 周 × 周一..周日 的双维度热力网格（支持「识别字数 / 工具次数」切换）。
  *
- * 数据源是 `computeStats.dailyCharacters`（`voice-key-stats.json` 的 `daily`
- * 字符数，stored 权威、历史回退）——删史不缩水。列 = 周（左旧右新，右端是
- * 本周），行 = 周一..周日；今天之后的格子留空。色阶与 `HourHeatmap` 同口径
- * （相对峰值五档），悬停 `title` 显示日期与字数（同热力图的原生 tooltip 纪律，
- * 不引入浮层组件）。
+ * 数据源来自 `computeStats`：听写维度取 `dailyCharacters`（stored 权威、历史回退），
+ * 工具维度取 `actions.daily` 中每日翻译/润色/解释说明总调用次数与 Token 消耗。
+ * 删史不缩水。列 = 周（左旧右新，右端是本周），行 = 周一..周日；今天之后的格子留空。
  */
 import { useEffect, useMemo, useState } from 'react'
-import type { DictationStats } from '@/lib/stats'
+import type { DailyCombinedPoint, DictationStats } from '@/lib/stats'
 import { useStatFormatters } from '@/lib/useStatFormatters'
+import { cn } from '@/lib/utils'
+
+type CalendarMetric = 'voice' | 'tools'
 
 interface ActivityCalendarProps {
-  /** 本地日键 `YYYY-MM-DD` -> 当日字符数（`computeStats` 产出） */
+  /** 本地日键 `YYYY-MM-DD` -> 当日听写字符数 */
   dailyCharacters: DictationStats['dailyCharacters']
+  /** 本地日键 `YYYY-MM-DD` -> 语音与 AI 工具每日合并数据 */
+  dailyCombined: Record<string, DailyCombinedPoint>
 }
 
 /** 显示跨度：本周 + 前 52 周 = 53 列（GitHub 贡献条同宽）。 */
@@ -32,7 +35,8 @@ function heatClass(value: number, max: number): string {
 interface DayCell {
   /** 本地日键；未来格为 null（不渲染实心格） */
   key: string | null
-  chars: number
+  value: number
+  tokens: number
   isFuture: boolean
 }
 
@@ -55,10 +59,14 @@ function startOfWeek(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - offset)
 }
 
-export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarProps) {
-  const { t, formatNumber, formatPeakDay, formatWeekday, locale } = useStatFormatters()
-  // 「今天」随日历日推进：挂载跨午夜后未来格边界会陈旧，回前台/聚焦时重算
-  // （事件驱动，零闲置定时器）。
+export default function ActivityCalendar({
+  dailyCharacters,
+  dailyCombined,
+}: ActivityCalendarProps) {
+  const { t, formatNumber, formatTokens, formatPeakDay, formatWeekday, locale } =
+    useStatFormatters()
+  const [metric, setMetric] = useState<CalendarMetric>('voice')
+  // 「今天」随日历日推进：挂载跨午夜后未来格边界会陈旧，回前台/聚焦时重算。
   const [dayTick, setDayTick] = useState(0)
   useEffect(() => {
     const bump = () => setDayTick((n) => n + 1)
@@ -71,21 +79,17 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
   }, [])
 
   const { weeks, max } = useMemo(() => {
-    // dayTick 仅作「跨午夜回前台」的重算信号（不参与计算）：显式消费让
-    // exhaustive-deps 认可该依赖，日界推进后网格按新「今天」重排。
     void dayTick
     const today = new Date()
     const todayKey = buildDateKey(today)
     const thisWeekStart = startOfWeek(today)
-    // 周起点一律走「日历日 ± N 天」而非毫秒差：跨夏令时时 52 周的毫秒差会多/少
-    // 一小时，落在周日 23:00 会把整列星期行错位一天。
     const firstWeekStart = new Date(
       thisWeekStart.getFullYear(),
       thisWeekStart.getMonth(),
       thisWeekStart.getDate() - (WEEK_COLUMNS - 1) * 7,
     )
 
-    let max = 0
+    let maxVal = 0
     const columns: WeekColumn[] = []
     for (let w = 0; w < WEEK_COLUMNS; w += 1) {
       const weekStart = new Date(
@@ -101,16 +105,19 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
           weekStart.getMonth(),
           weekStart.getDate() + d,
         )
-        // 月标签按**真实日期**判 1 号（未来格 key 为 null，但月份照样出标）。
         if (date.getDate() === 1 && firstOfMonth === null) firstOfMonth = date
         const key = buildDateKey(date)
         const isFuture = key > todayKey
-        const chars = isFuture ? 0 : (dailyCharacters[key] ?? 0)
-        if (!isFuture && chars > max) max = chars
-        days.push({ key: isFuture ? null : key, chars, isFuture })
+        const combined = dailyCombined[key]
+        const val = isFuture
+          ? 0
+          : metric === 'voice'
+            ? (dailyCharacters[key] ?? 0)
+            : (combined?.actionCalls ?? 0)
+        const tokens = isFuture ? 0 : (combined?.totalTokens ?? 0)
+        if (!isFuture && val > maxVal) maxVal = val
+        days.push({ key: isFuture ? null : key, value: val, tokens, isFuture })
       }
-      // 月标签：列内含 1 号时按该月出标（月初可能在周中），首列兜底出标。
-      // 标签比格宽，靠溢出显示。
       let monthLabel = ''
       if (firstOfMonth) {
         monthLabel = firstOfMonth.toLocaleDateString(locale, { month: 'short' })
@@ -119,22 +126,52 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
       }
       columns.push({ id: buildDateKey(weekStart), monthLabel, days })
     }
-    return { weeks: columns, max }
-  }, [dailyCharacters, locale, dayTick])
+    return { weeks: columns, max: maxVal }
+  }, [dailyCharacters, dailyCombined, locale, dayTick, metric])
 
   return (
     <section className="rounded-2xl border bg-card px-5 py-5">
-      <div className="flex items-baseline justify-between gap-3">
-        <h3 className="text-[11px] font-medium text-muted-foreground">
-          {t('home.section.calendar')}
-        </h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3">
+          <h3 className="text-[11px] font-medium text-muted-foreground">
+            {t('home.calendar.title')}
+          </h3>
+          <div className="inline-flex rounded-lg border bg-secondary/70 p-0.5">
+            <button
+              type="button"
+              onClick={() => setMetric('voice')}
+              aria-pressed={metric === 'voice'}
+              className={cn(
+                'cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors',
+                metric === 'voice'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {t('home.calendar.metricVoice')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMetric('tools')}
+              aria-pressed={metric === 'tools'}
+              className={cn(
+                'cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors',
+                metric === 'tools'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {t('home.calendar.metricTools')}
+            </button>
+          </div>
+        </div>
         <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
           <span>{t('home.calendar.legendLess')}</span>
-          <span className="h-2.5 w-2.5 rounded-[3px] bg-muted/60" />
-          <span className="h-2.5 w-2.5 rounded-[3px] bg-primary/15" />
-          <span className="h-2.5 w-2.5 rounded-[3px] bg-primary/30" />
-          <span className="h-2.5 w-2.5 rounded-[3px] bg-primary/50" />
-          <span className="h-2.5 w-2.5 rounded-[3px] bg-primary/80" />
+          <span className="h-2.5 w-2.5 rounded-[2.5px] bg-muted/60" />
+          <span className="h-2.5 w-2.5 rounded-[2.5px] bg-primary/15" />
+          <span className="h-2.5 w-2.5 rounded-[2.5px] bg-primary/30" />
+          <span className="h-2.5 w-2.5 rounded-[2.5px] bg-primary/50" />
+          <span className="h-2.5 w-2.5 rounded-[2.5px] bg-primary/80" />
           <span>{t('home.calendar.legendMore')}</span>
         </div>
       </div>
@@ -147,7 +184,6 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
                 key={iso}
                 className="flex h-[10px] items-center justify-end text-[9px] leading-none text-muted-foreground"
               >
-                {/* 行标只出 周一 / 周三 / 周五（GitHub 贡献条同款稀疏标签） */}
                 {[0, 2, 4].includes(iso) ? formatWeekday(iso) : ''}
               </div>
             ))}
@@ -174,8 +210,16 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
                     ) : (
                       <span
                         key={day.key}
-                        title={`${formatPeakDay(day.key)} · ${formatNumber(day.chars)} ${t('home.charUnit')}`}
-                        className={`h-[10px] w-[10px] rounded-[2.5px] ${heatClass(day.chars, max)}`}
+                        title={
+                          metric === 'voice'
+                            ? `${formatPeakDay(day.key)} · ${formatNumber(day.value)} ${t('home.charUnit')}`
+                            : t('home.calendar.cellToolsTooltip', {
+                                date: formatPeakDay(day.key),
+                                calls: formatNumber(day.value),
+                                tokens: formatTokens(day.tokens),
+                              })
+                        }
+                        className={`h-[10px] w-[10px] rounded-[2.5px] ${heatClass(day.value, max)}`}
                       />
                     ),
                   )}

@@ -57,6 +57,37 @@ impl ActionHistoryKind {
     }
 }
 
+/// AI 动作触发来源：快捷 Hub / 选区快捷键 / 语音听写链路。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActionSource {
+    Hub,
+    Hotkey,
+    Dictation,
+}
+
+/// 单次 AI 动作消耗的 Token 统计（写入历史条目，兼容旧记录缺省为 None）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionTokenUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub estimated: bool,
+}
+
+impl From<crate::llm::LlmUsage> for ActionTokenUsage {
+    fn from(u: crate::llm::LlmUsage) -> Self {
+        Self {
+            prompt_tokens: u.prompt_tokens,
+            completion_tokens: u.completion_tokens,
+            total_tokens: u.total_tokens,
+            estimated: u.estimated,
+        }
+    }
+}
+
 /// 翻译 / 润色改写 / 解释说明历史记录条目。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +102,12 @@ pub struct ActionHistoryItem {
     /// 仅翻译历史携带目标语言（如 `english` / `chinese` / `japanese` 等）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_language: Option<String>,
+    /// 触发来源（`hub` / `hotkey` / `dictation`）；旧记录缺键为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ActionSource>,
+    /// 本次 LLM 调用 Token 消耗；旧记录缺键为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ActionTokenUsage>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -314,31 +351,38 @@ impl ActionHistoryManager {
         action_history_file()
     }
 
-    /// 写入一条 AI 动作历史（翻译 / 润色 / 解释说明），按当前保留天数裁剪并原子落盘。
-    pub fn add(
+    /// 写入一条带来源与 Token 消耗元数据的 AI 动作历史。
+    pub fn add_with_meta(
         kind: ActionHistoryKind,
         original: String,
         result: String,
         target_language: Option<String>,
+        source: Option<ActionSource>,
+        usage: Option<ActionTokenUsage>,
     ) -> Result<ActionHistoryItem, String> {
         let retention_days = current_retention_days();
-        Self::add_in(
+        Self::add_with_meta_in(
             &Self::path(),
             kind,
             original,
             result,
             target_language,
+            source,
+            usage,
             retention_days,
             now_ms(),
         )
     }
 
-    pub(crate) fn add_in(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_with_meta_in(
         path: &Path,
         kind: ActionHistoryKind,
         original: String,
         result: String,
         target_language: Option<String>,
+        source: Option<ActionSource>,
+        usage: Option<ActionTokenUsage>,
         retention_days: u32,
         now: u64,
     ) -> Result<ActionHistoryItem, String> {
@@ -365,6 +409,8 @@ impl ActionHistoryManager {
             original,
             result,
             target_language,
+            source,
+            usage,
         };
         store.items.insert(0, item.clone());
 
@@ -386,6 +432,44 @@ impl ActionHistoryManager {
 
         save_action_to(path, &store)?;
         Ok(item)
+    }
+
+    #[allow(clippy::too_many_arguments, dead_code)]
+    pub(crate) fn add_in(
+        path: &Path,
+        kind: ActionHistoryKind,
+        original: String,
+        result: String,
+        target_language: Option<String>,
+        retention_days: u32,
+        now: u64,
+    ) -> Result<ActionHistoryItem, String> {
+        Self::add_with_meta_in(
+            path,
+            kind,
+            original,
+            result,
+            target_language,
+            None,
+            None,
+            retention_days,
+            now,
+        )
+    }
+
+    /// 读取全部未裁剪的 AI 动作历史（供 `stats.rs` 升级后一次性回填累计统计使用）。
+    pub fn load_raw() -> Vec<ActionHistoryItem> {
+        Self::load_raw_at(&Self::path())
+    }
+
+    pub(crate) fn load_raw_at(path: &Path) -> Vec<ActionHistoryItem> {
+        let _guard = ACTION_HISTORY_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !path.exists() {
+            return Vec::new();
+        }
+        load_action_from(path).items
     }
 
     /// 读取指定类别（translate / polish / explain）的历史记录，按保留天数裁剪后返回。

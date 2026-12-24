@@ -270,6 +270,14 @@ export interface LinuxIntegrationStatus {
 
 export type HistoryKind = 'voice' | 'translate' | 'polish' | 'explain'
 export type ActionHistoryKind = 'translate' | 'polish' | 'explain'
+export type ActionSource = 'hub' | 'hotkey' | 'dictation'
+
+export interface ActionTokenUsage {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  estimated?: boolean
+}
 
 export interface HistoryItem {
   id: string
@@ -290,6 +298,10 @@ export interface ActionHistoryItem {
   result: string
   /** 仅翻译历史携带目标语言。 */
   targetLanguage?: string
+  /** 触发来源（`hub` / `hotkey` / `dictation`）；旧记录缺省。 */
+  source?: ActionSource
+  /** 本次 LLM 调用 Token 消耗；旧记录缺省。 */
+  usage?: ActionTokenUsage
 }
 
 export interface UpdateInfo {

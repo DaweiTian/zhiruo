@@ -143,3 +143,8 @@ pub(crate) fn action_history_updated<R: Runtime>(app: &AppHandle<R>, kind: &str)
         serde_json::json!({ "kind": kind }),
     );
 }
+
+/// 统计存储更新通知（语音听写或 AI 工具动作写入后通知主窗首页实时刷新统计与趋势图）。
+pub(crate) fn stats_updated<R: Runtime>(app: &AppHandle<R>) {
+    let _ = app.emit_to(MAIN_WINDOW_LABEL, "stats-updated", &());
+}

@@ -1,11 +1,12 @@
 import { ReactNode, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
-import { Mic, Hash, Clock, TrendingUp } from 'lucide-react'
+import { Languages, Mic, Hash, Sparkles, TrendingUp } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { VoiceWave } from '@/components/VoiceWave'
 import { HotkeyKeys } from '@/components/HotkeyKeys'
 import StatsOverview from '@/components/StatsOverview'
+import ToolUsagePanel from '@/components/ToolUsagePanel'
 import ActivityCalendar from '@/components/ActivityCalendar'
 import HourHeatmap from '@/components/HourHeatmap'
 import BadgeGrid from '@/components/BadgeGrid'
@@ -15,6 +16,7 @@ import {
   type HistoryItem,
   type StoredDictationStats,
 } from '@/lib/stats'
+import type { ActionHistoryItem, ActionHistoryKind } from '@/shared/types'
 import { useStatFormatters } from '@/lib/useStatFormatters'
 
 // recharts 体量大：拆成独立 chunk，进入视口再加载（功能方案设计 3.3）。
@@ -67,11 +69,14 @@ function AnimatedCount({ target }: { target: number }) {
   return <>{formatNumber(useCountUp(target))}</>
 }
 
-function SectionLabel({ children }: { children: ReactNode }) {
+function SectionLabel({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
   return (
-    <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-      <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-      {children}
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.06em] text-muted-foreground">
+        <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+        {children}
+      </div>
+      {aside}
     </div>
   )
 }
@@ -88,15 +93,15 @@ function MiniStat({
   sub?: ReactNode
 }) {
   return (
-    <div className="flex flex-col justify-center gap-1.5 bg-card px-5 py-4">
+    <div className="flex min-w-0 flex-col justify-center gap-1 bg-card px-4 py-3.5">
       <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-        <span className="text-primary/70">{icon}</span>
-        {label}
+        <span className="shrink-0 text-primary/70">{icon}</span>
+        <span className="truncate">{label}</span>
       </div>
-      <div className="tnum font-display text-[19px] font-semibold tracking-tight text-foreground">
+      <div className="tnum truncate font-display text-[19px] font-semibold tracking-tight text-foreground">
         {value}
       </div>
-      {sub ? <div className="text-[10px] text-muted-foreground">{sub}</div> : null}
+      {sub ? <div className="truncate text-[10.5px] text-muted-foreground">{sub}</div> : null}
     </div>
   )
 }
@@ -112,9 +117,13 @@ function ChartsPlaceholder() {
 /** 图表进视口再挂载：IntersectionObserver 触发 lazy chunk 加载。 */
 function LazyInteractiveCharts({
   historyItems,
+  dailyCombined,
+  hasAnyActions,
   loading,
 }: {
   historyItems: HistoryItem[]
+  dailyCombined: ReturnType<typeof computeStats>['actions']['daily']
+  hasAnyActions: boolean
   loading: boolean
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -125,7 +134,6 @@ function LazyInteractiveCharts({
     const el = hostRef.current
     if (!el) return
     if (typeof IntersectionObserver === 'undefined') {
-      // 无 IO 环境直接加载，但避开 effect 内同步 setState。
       const handle = window.setTimeout(() => setVisible(true), 0)
       return () => window.clearTimeout(handle)
     }
@@ -136,17 +144,22 @@ function LazyInteractiveCharts({
           observer.disconnect()
         }
       },
-      { rootMargin: '200px' },
+      { rootMargin: '240px' },
     )
     observer.observe(el)
     return () => observer.disconnect()
   }, [visible])
 
   return (
-    <div ref={hostRef}>
+    <div ref={hostRef} className="min-w-0">
       {visible ? (
         <Suspense fallback={<ChartsPlaceholder />}>
-          <InteractiveCharts historyItems={historyItems} loading={loading} />
+          <InteractiveCharts
+            historyItems={historyItems}
+            dailyCombined={dailyCombined}
+            hasAnyActions={hasAnyActions}
+            loading={loading}
+          />
         </Suspense>
       ) : (
         <ChartsPlaceholder />
@@ -155,11 +168,14 @@ function LazyInteractiveCharts({
   )
 }
 
+const ACTION_KINDS_TO_FETCH: readonly ActionHistoryKind[] = ['translate', 'polish', 'explain']
+
 export default function HomePage() {
   const { t } = useTranslation()
-  const { formatNumber, formatDuration } = useStatFormatters()
+  const { formatNumber, formatTokens, formatDuration, formatDurationPrecise } = useStatFormatters()
   const [pttKey, setPttKey] = useState('')
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([])
+  const [actionHistoryItems, setActionHistoryItems] = useState<ActionHistoryItem[]>([])
   const [storedStats, setStoredStats] = useState<StoredDictationStats | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -175,57 +191,76 @@ export default function HomePage() {
 
   useEffect(() => {
     let active = true
-    // 请求序守卫：并发 reload（转写事件触发）时旧响应不得覆盖新数据
+    // 请求序守卫：并发 reload（转写 / 工具动作事件触发）时旧响应不得覆盖新数据
     let requestSeq = 0
     const loadData = async (showLoading = true) => {
       const seq = ++requestSeq
       try {
         if (showLoading) setLoading(true)
-        // 历史与累计统计并行取数；getStats 失败时保留 null，降级为纯历史聚合
-        const [data, stored] = await Promise.all([
+        // 并行拉取语音识别历史、累计统计与三类 AI 动作历史（stored 缺失时回退用）
+        const [data, stored, ...actionLists] = await Promise.all([
           window.electronAPI.getHistory(),
           window.electronAPI.getStats().catch((error) => {
             console.error('Failed to load stored stats:', error)
             return null
           }),
+          ...ACTION_KINDS_TO_FETCH.map((kind) =>
+            window.electronAPI.getActionHistory
+              ? window.electronAPI.getActionHistory(kind).catch(() => [])
+              : Promise.resolve([]),
+          ),
         ])
         if (active && seq === requestSeq) {
           setHistoryItems(data)
           setStoredStats(stored)
+          setActionHistoryItems(actionLists.flat())
         }
       } catch (error) {
         console.error('Failed to load history:', error)
-        // id 去重：转写刷新重试连败时不要把 toast 叠成一摞
         toast.error(t('history.loadFailed'), { id: 'home-history-load' })
       } finally {
-        // 被取代的 showLoading 请求不得提前关掉新一轮的加载指示
         if (active && showLoading && seq === requestSeq) setLoading(false)
       }
     }
     loadData()
-    // Refresh stats whenever a transcription completes or history retention config updates.
     const unsubTranscription = window.electronAPI.onTranscription(() => {
       loadData(false)
     })
-    const unsubConfig = window.electronAPI.onConfigUpdated(() => {
+    const unsubActionHistory = window.electronAPI.onActionHistoryUpdated?.(() => {
+      loadData(false)
+    })
+    const unsubStats = window.electronAPI.onStatsUpdated?.(() => {
+      loadData(false)
+    })
+    const unsubConfig = window.electronAPI.onConfigUpdated?.(() => {
       loadData(false)
     })
     return () => {
       active = false
       unsubTranscription()
-      unsubConfig()
+      unsubActionHistory?.()
+      unsubStats?.()
+      unsubConfig?.()
     }
   }, [t])
 
-  const stats = useMemo(() => computeStats(historyItems, storedStats), [historyItems, storedStats])
+  const stats = useMemo(
+    () => computeStats(historyItems, storedStats, 7, actionHistoryItems),
+    [historyItems, storedStats, actionHistoryItems],
+  )
   const badges = useMemo(() => computeBadges(stats), [stats])
-  // 环比展示值钳制 ±999%：上一窗极小、本窗极大时百分比会爆表（↑999999%）。
   const deltaPercent =
     stats.recentDeltaPercent === null
       ? null
       : Math.max(-999, Math.min(999, stats.recentDeltaPercent))
   const isMac = window.electronAPI.platform === 'darwin'
   const effectivePtt = pttKey || (isMac ? 'Alt' : 'Control+Shift+Space')
+  const hasAnyActions = stats.actions.totalCalls > 0
+  const nowDate = new Date()
+  const todayKey = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`
+  const todayActionPoint = stats.actions.daily[todayKey]
+  const todayDurationLabel =
+    stats.todayDuration > 0 ? formatDurationPrecise(stats.todayDuration) : formatDuration(0)
 
   return (
     <div className="mx-auto min-w-0 max-w-[980px] px-5 py-7 lg:px-6">
@@ -245,7 +280,7 @@ export default function HomePage() {
       </header>
 
       {/* 语音控制台 */}
-      <section className="vk-rise relative mt-6 overflow-hidden rounded-2xl border bg-card shadow-sm">
+      <section className="vk-rise relative mt-6 overflow-hidden rounded-2xl border bg-card shadow-xs">
         <div className="pointer-events-none absolute -top-20 right-[8%] h-52 w-80 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklch,var(--primary)_16%,transparent),transparent)]" />
         <div className="relative flex flex-wrap items-center gap-x-5 gap-y-4 px-5 py-5 lg:px-6">
           <div className="relative grid h-12 w-12 shrink-0 place-items-center rounded-full border border-primary/30 bg-primary/10 text-primary">
@@ -275,36 +310,48 @@ export default function HomePage() {
       </section>
 
       {/* 今日 */}
-      <div className="vk-rise mt-7" style={{ animationDelay: '70ms' }}>
+      <div className="vk-rise mt-7" style={{ animationDelay: '60ms' }}>
         <SectionLabel>{t('home.section.today')}</SectionLabel>
         <div className="mt-3 overflow-hidden rounded-2xl border bg-border/60">
-          <div className="grid gap-px md:grid-cols-[1.25fr_1.35fr]">
+          <div className="grid gap-px md:grid-cols-[1.05fr_1.75fr]">
             {/* 英雄数字：今日字数 */}
-            <div className="flex flex-col justify-center bg-card px-5 py-6 lg:px-6">
+            <div className="flex flex-col justify-center bg-card px-5 py-6">
               <div className="flex items-center gap-2 text-[11px] font-semibold text-muted-foreground">
                 {t('home.stats.todayCharacters')}
                 <span className="h-px w-8 rounded-full bg-primary/70" />
               </div>
               <div className="mt-2 flex items-baseline gap-2">
-                <span className="tnum font-display text-[46px] font-bold leading-none tracking-tight text-foreground sm:text-[56px]">
+                <span className="tnum font-display text-[42px] font-bold leading-none tracking-tight text-foreground sm:text-[50px]">
                   <AnimatedCount target={stats.todayCharacters} />
                 </span>
-                <span className="text-[17px] font-semibold text-muted-foreground">
+                <span className="text-[16px] font-semibold text-muted-foreground">
                   {t('home.charUnit')}
                 </span>
               </div>
             </div>
-            {/* 今日次级指标 */}
-            <div className="grid grid-cols-3 gap-px bg-border/60">
+            {/* 今日次级指标：2×2 网格（录音 / 工具调用 / Token / 近 7 天周环比） */}
+            <div className="grid grid-cols-2 gap-px bg-border/60">
               <MiniStat
                 icon={<Hash className="h-3 w-3" />}
-                value={formatNumber(stats.todaySessions)}
+                value={`${formatNumber(stats.todaySessions)} ${t('home.stats.totalCalls')}`}
                 label={t('home.stats.todaySessions')}
+                sub={todayDurationLabel}
               />
               <MiniStat
-                icon={<Clock className="h-3 w-3" />}
-                value={formatDuration(stats.todayDuration)}
-                label={t('home.stats.todayDuration')}
+                icon={<Languages className="h-3 w-3" />}
+                value={`${formatNumber(stats.actions.todayCalls)} ${t('home.stats.totalCalls')}`}
+                label={t('home.stats.todayToolCalls')}
+                sub={t('home.stats.todayToolBreakdown', {
+                  translate: formatNumber(todayActionPoint?.translateCalls ?? 0),
+                  polish: formatNumber(todayActionPoint?.polishCalls ?? 0),
+                  explain: formatNumber(todayActionPoint?.explainCalls ?? 0),
+                })}
+              />
+              <MiniStat
+                icon={<Sparkles className="h-3 w-3" />}
+                value={formatTokens(stats.actions.todayTokens)}
+                label={t('home.stats.todayTokens')}
+                sub={`Hub ${formatTokens(stats.actions.todayHubTokens)} tokens`}
               />
               <MiniStat
                 icon={<TrendingUp className="h-3 w-3" />}
@@ -325,28 +372,56 @@ export default function HomePage() {
         </div>
       </div>
 
+      {/* AI 工具箱与 Hub 用量 */}
+      <div className="vk-rise mt-7" style={{ animationDelay: '110ms' }}>
+        <SectionLabel
+          aside={
+            stats.actions.totalTokens > 0 ? (
+              <span className="tnum text-[11px] text-muted-foreground">
+                {t('home.tools.allTokensNote', {
+                  tokens: formatTokens(stats.actions.totalTokens),
+                })}
+              </span>
+            ) : undefined
+          }
+        >
+          {t('home.section.tools')}
+        </SectionLabel>
+        <div className="mt-3">
+          <ToolUsagePanel actions={stats.actions} />
+        </div>
+      </div>
+
       {/* 累计 */}
-      <div className="vk-rise mt-7" style={{ animationDelay: '140ms' }}>
+      <div className="vk-rise mt-7" style={{ animationDelay: '150ms' }}>
         <SectionLabel>{t('home.section.total')}</SectionLabel>
         <div className="mt-3">
           <StatsOverview stats={stats} />
         </div>
       </div>
 
-      {/* 活跃日历 + 活跃时段 + 成就（听写战绩，功能方案设计 4.1） */}
-      <div className="vk-rise mt-7" style={{ animationDelay: '175ms' }}>
-        <ActivityCalendar dailyCharacters={stats.dailyCharacters} />
+      {/* 活跃日历 + 活跃时段 + 成就 */}
+      <div className="vk-rise mt-7" style={{ animationDelay: '185ms' }}>
+        <ActivityCalendar
+          dailyCharacters={stats.dailyCharacters}
+          dailyCombined={stats.actions.daily}
+        />
       </div>
-      <div className="vk-rise mt-7" style={{ animationDelay: '210ms' }}>
-        <HourHeatmap hourly={stats.hourly} />
+      <div className="vk-rise mt-7" style={{ animationDelay: '215ms' }}>
+        <HourHeatmap hourly={stats.hourly} hourlyCalls={stats.actions.hourlyCalls} />
       </div>
       <div className="vk-rise mt-7" style={{ animationDelay: '245ms' }}>
         <BadgeGrid badges={badges} />
       </div>
 
-      {/* 趋势 */}
-      <div className="vk-rise mt-7 pb-2" style={{ animationDelay: '280ms' }}>
-        <LazyInteractiveCharts historyItems={historyItems} loading={loading} />
+      {/* 使用趋势 */}
+      <div className="vk-rise mt-7 pb-2" style={{ animationDelay: '275ms' }}>
+        <LazyInteractiveCharts
+          historyItems={historyItems}
+          dailyCombined={stats.actions.daily}
+          hasAnyActions={hasAnyActions}
+          loading={loading}
+        />
       </div>
     </div>
   )

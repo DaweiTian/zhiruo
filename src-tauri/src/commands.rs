@@ -1371,9 +1371,9 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
     // say so — otherwise the user reads "success" and assumes the feature is
     // broken. Last failure wins (inject runs last and is the most severe).
     let mut fallback_note: Option<&'static str> = None;
-    // 语音听写链路中实际成功产出的润色 / 语音翻译记录，待通过会话归属校验后统一入史。
-    let mut refined_entry: Option<(String, String)> = None;
-    let mut translated_entry: Option<(String, String, String)> = None;
+    // 语音听写链路中实际成功产出的润色 / 语音翻译记录，待通过会话归属校验后统一入史与累计统计。
+    let mut refined_entry: Option<(String, String, llm::LlmUsage)> = None;
+    let mut translated_entry: Option<(String, String, String, llm::LlmUsage)> = None;
 
     // Optional refine / translate via LLM
     if !final_text.trim().is_empty() && config.llm_refine.enabled {
@@ -1386,9 +1386,11 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
             }),
         );
         let before_refine = final_text.clone();
-        match llm::refine_text(&before_refine, &config.llm_refine, &config.asr.hotwords).await {
-            Ok(processed) if !processed.trim().is_empty() => {
-                refined_entry = Some((before_refine, processed.clone()));
+        match llm::refine_text_with_usage(&before_refine, &config.llm_refine, &config.asr.hotwords)
+            .await
+        {
+            Ok((processed, usage)) if !processed.trim().is_empty() => {
+                refined_entry = Some((before_refine, processed.clone(), usage));
                 final_text = processed;
             }
             Ok(_) => {}
@@ -1416,15 +1418,11 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
             app,
             Some(&config.translation.target_language),
         );
-        match llm::translate_text(
-            &before_translate,
-            &resolved_lang,
-            &config.llm_refine,
-        )
-        .await
+        match llm::translate_text_with_usage(&before_translate, &resolved_lang, &config.llm_refine)
+            .await
         {
-            Ok(translated) if !translated.trim().is_empty() => {
-                translated_entry = Some((before_translate, translated.clone(), resolved_lang));
+            Ok((translated, usage)) if !translated.trim().is_empty() => {
+                translated_entry = Some((before_translate, translated.clone(), resolved_lang, usage));
                 final_text = translated;
             }
             Ok(_) => {}
@@ -1475,24 +1473,34 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
             log::warn!("stats record failed: {e}");
         }
         let _ = HistoryManager::add(final_text.clone(), duration_ms);
-        // 若本次语音输入触发了润色 / 语音输入后翻译，同步写入对应的「润色历史」/「翻译历史」。
-        if let Some((orig, polished)) = refined_entry {
-            crate::translate::record_action_history_later(
+        let mut action_recorded_async = false;
+        // 若本次语音输入触发了润色 / 语音输入后翻译，同步累计统计并写入对应的「润色历史」/「翻译历史」。
+        if let Some((orig, polished, usage)) = refined_entry {
+            action_recorded_async = true;
+            crate::translate::record_action_success_later(
                 app,
                 crate::history::ActionHistoryKind::Polish,
+                crate::history::ActionSource::Dictation,
                 orig,
                 polished,
                 None,
+                usage,
             );
         }
-        if let Some((orig, translated, target_lang)) = translated_entry {
-            crate::translate::record_action_history_later(
+        if let Some((orig, translated, target_lang, usage)) = translated_entry {
+            action_recorded_async = true;
+            crate::translate::record_action_success_later(
                 app,
                 crate::history::ActionHistoryKind::Translate,
+                crate::history::ActionSource::Dictation,
                 orig,
                 translated,
                 Some(target_lang),
+                usage,
             );
+        }
+        if !action_recorded_async {
+            crate::events::stats_updated(app);
         }
         // 注入按 `inject.mode` 分派（设计 2.2）；只写剪贴板或失败时发
         // `inject-fallback` 让 HUD 软提示，失败时文本已尽力留在剪贴板。

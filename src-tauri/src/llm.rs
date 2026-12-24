@@ -20,10 +20,30 @@ pub struct RefineConnectionResult {
     pub message: String,
 }
 
+/// 单次 LLM 调用消耗的 Token 统计（优先取接口返回的 `usage`，缺失时按文本估算并标记 `estimated`）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub estimated: bool,
+}
+
 #[derive(Debug, Deserialize)]
 struct ChatResponse {
     choices: Option<Vec<ChatChoice>>,
+    usage: Option<ChatUsagePayload>,
     error: Option<ChatError>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ChatUsagePayload {
+    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    #[serde(default)]
+    completion_tokens: Option<u64>,
+    total_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,11 +180,77 @@ pub(crate) fn require_https_or_localhost(url: &str) -> Result<(), String> {
     }
 }
 
-async fn chat_completion(
+/// 粗略估算文本 Token 数（仅当兼容网关未返回 `usage` 时兜底）：
+/// CJK 字符按约 1 token/字、拉丁/数字按约 4 字符/token 估算，非空文本至少 1 token。
+pub(crate) fn estimate_tokens(text: &str) -> u64 {
+    let mut cjk: u64 = 0;
+    let mut other_non_ws: u64 = 0;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        let code = ch as u32;
+        let is_cjk = matches!(
+            code,
+            0x3000..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FA1F
+        );
+        if is_cjk {
+            cjk += 1;
+        } else {
+            other_non_ws += 1;
+        }
+    }
+    if cjk == 0 && other_non_ws == 0 {
+        return 0;
+    }
+    cjk + other_non_ws.div_ceil(4)
+}
+
+fn resolve_usage(
+    payload: Option<ChatUsagePayload>,
+    system: &str,
+    user: &str,
+    output: &str,
+) -> LlmUsage {
+    if let Some(u) = payload {
+        let prompt = u.prompt_tokens.unwrap_or(0);
+        let completion = u.completion_tokens.unwrap_or(0);
+        let total = u.total_tokens.unwrap_or(prompt + completion);
+        if prompt > 0 || completion > 0 || total > 0 {
+            let prompt_tokens = if prompt > 0 {
+                prompt
+            } else {
+                total.saturating_sub(completion)
+            };
+            let completion_tokens = if completion > 0 {
+                completion
+            } else {
+                total.saturating_sub(prompt_tokens)
+            };
+            let total_tokens = total.max(prompt_tokens + completion_tokens);
+            return LlmUsage {
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                estimated: false,
+            };
+        }
+    }
+    let prompt_tokens = estimate_tokens(system) + estimate_tokens(user);
+    let completion_tokens = estimate_tokens(output);
+    LlmUsage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens: prompt_tokens + completion_tokens,
+        estimated: true,
+    }
+}
+
+async fn chat_completion_with_usage(
     system: &str,
     user: &str,
     config: &LLMRefineConfig,
-) -> Result<String, String> {
+) -> Result<(String, LlmUsage), String> {
     let (url, model, api_key) = resolve_connection(config);
     if url.is_empty() || model.is_empty() || api_key.is_empty() {
         return Err("LLM connection is incomplete".into());
@@ -206,7 +292,7 @@ async fn chat_completion(
         return Err(message);
     }
 
-    let content = body
+    let raw_content = body
         .choices
         .and_then(|c| c.into_iter().next())
         .and_then(|c| c.message)
@@ -215,11 +301,21 @@ async fn chat_completion(
             Value::String(s) => s,
             other => other.to_string(),
         })
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+        .unwrap_or_default();
+    let output = strip_think(raw_content.trim());
+    let usage = resolve_usage(body.usage, system, user, &output);
 
-    Ok(strip_think(&content))
+    Ok((output, usage))
+}
+
+async fn chat_completion(
+    system: &str,
+    user: &str,
+    config: &LLMRefineConfig,
+) -> Result<String, String> {
+    chat_completion_with_usage(system, user, config)
+        .await
+        .map(|(content, _)| content)
 }
 
 fn strip_think(content: &str) -> String {
@@ -250,13 +346,32 @@ pub fn system_prompt_for(config: &LLMRefineConfig, hotwords: &[String]) -> Strin
     )
 }
 
+pub async fn refine_text_with_usage(
+    text: &str,
+    config: &LLMRefineConfig,
+    hotwords: &[String],
+) -> Result<(String, LlmUsage), String> {
+    let system = system_prompt_for(config, hotwords);
+    chat_completion_with_usage(&system, text, config).await
+}
+
 pub async fn refine_text(
     text: &str,
     config: &LLMRefineConfig,
     hotwords: &[String],
 ) -> Result<String, String> {
-    let system = system_prompt_for(config, hotwords);
-    chat_completion(&system, text, config).await
+    refine_text_with_usage(text, config, hotwords)
+        .await
+        .map(|(content, _)| content)
+}
+
+pub async fn translate_text_with_usage(
+    text: &str,
+    target_language: &str,
+    config: &LLMRefineConfig,
+) -> Result<(String, LlmUsage), String> {
+    let user = format!("Target language: {target_language}\n\n{text}");
+    chat_completion_with_usage(TRANSLATE_SYSTEM_PROMPT, &user, config).await
 }
 
 pub async fn translate_text(
@@ -264,8 +379,9 @@ pub async fn translate_text(
     target_language: &str,
     config: &LLMRefineConfig,
 ) -> Result<String, String> {
-    let user = format!("Target language: {target_language}\n\n{text}");
-    chat_completion(TRANSLATE_SYSTEM_PROMPT, &user, config).await
+    translate_text_with_usage(text, target_language, config)
+        .await
+        .map(|(content, _)| content)
 }
 
 /// 选区动作「润色改写」的 system prompt：`POLISH_SYSTEM_PROMPT` + 风格段。
@@ -282,15 +398,20 @@ fn polish_system_prompt(config: &LLMRefineConfig) -> String {
     }
 }
 
-/// 选区动作「润色改写」：原文语言内改写，不换语种。风格预设（3.1）同样
-/// 作用于本动作：只改表达方式，不推翻本 prompt 的语言/含义约束。
-pub async fn polish_text(text: &str, config: &LLMRefineConfig) -> Result<String, String> {
-    chat_completion(&polish_system_prompt(config), text, config).await
+/// 选区动作「润色改写」（含 Token 消耗返回）：原文语言内改写，不换语种。
+pub async fn polish_text_with_usage(
+    text: &str,
+    config: &LLMRefineConfig,
+) -> Result<(String, LlmUsage), String> {
+    chat_completion_with_usage(&polish_system_prompt(config), text, config).await
 }
 
-/// 选区动作「解释说明」：返回解释文本（不写回文档）。
-pub async fn explain_text(text: &str, config: &LLMRefineConfig) -> Result<String, String> {
-    chat_completion(EXPLAIN_SYSTEM_PROMPT, text, config).await
+/// 选区动作「解释说明」（含 Token 消耗返回）：返回解释文本（不写回文档）。
+pub async fn explain_text_with_usage(
+    text: &str,
+    config: &LLMRefineConfig,
+) -> Result<(String, LlmUsage), String> {
+    chat_completion_with_usage(EXPLAIN_SYSTEM_PROMPT, text, config).await
 }
 
 /// Whether the LLM connection resolves to a complete endpoint / model / API
@@ -363,5 +484,37 @@ mod tests {
         assert!(system.contains("weekly work report"));
         // polish 走 POLISH_SYSTEM_PROMPT + 风格段，不带热词段（热词只服务转写纠错）。
         assert!(!system.contains("Hotword corrections"));
+    }
+
+    #[test]
+    fn resolve_usage_prefers_api_payload_and_falls_back_to_estimate() {
+        let real = resolve_usage(
+            Some(ChatUsagePayload {
+                prompt_tokens: Some(120),
+                completion_tokens: Some(45),
+                total_tokens: None,
+            }),
+            "sys",
+            "usr",
+            "out",
+        );
+        assert_eq!(
+            real,
+            LlmUsage {
+                prompt_tokens: 120,
+                completion_tokens: 45,
+                total_tokens: 165,
+                estimated: false,
+            }
+        );
+
+        let estimated = resolve_usage(None, "翻译这段文字", "hello world", "你好世界");
+        assert!(estimated.estimated);
+        assert!(estimated.prompt_tokens > 0);
+        assert!(estimated.completion_tokens > 0);
+        assert_eq!(
+            estimated.total_tokens,
+            estimated.prompt_tokens + estimated.completion_tokens
+        );
     }
 }

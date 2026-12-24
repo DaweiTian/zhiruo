@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  ALL_BADGE_IDS,
   computeBadges,
   computeStats,
   countCharacters,
+  createEmptyActionSummary,
   type HistoryItem,
   type StoredDictationStats,
 } from './stats'
+import type { ActionHistoryItem } from '@/shared/types'
 
 /**
  * 本套用例是 Rust 单测 `count_characters_matches_frontend_whitespace_rule`
@@ -315,6 +318,7 @@ describe('computeBadges (derived achievements, full two-state set)', () => {
     dailyCharacters: {},
     mostActiveWeekday: null,
     workdayShare: null,
+    actions: createEmptyActionSummary(),
   }
 
   it('lights nothing before the first dictation', () => {
@@ -508,5 +512,171 @@ describe('computeStats derived metrics (rate / per-session / WoW / weekday)', ()
     )
     expect(none.mostActiveWeekday).toBeNull()
     expect(none.workdayShare).toBeNull()
+  })
+})
+
+describe('computeStats actions & Hub token usage + action achievements', () => {
+  const now = new Date(2026, 5, 15, 12, 0, 0)
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(now)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const buildKey = (offsetDays: number) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offsetDays)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate(),
+    ).padStart(2, '0')}`
+  }
+  const todayKey = buildKey(0)
+  const yesterdayKey = buildKey(1)
+
+  it('aggregates persisted action stats, Hub token usage, and daily combined points', () => {
+    const stored: StoredDictationStats = {
+      version: 4,
+      backfilled: true,
+      totals: { sessions: 5, characters: 500, audioMs: 20_000 },
+      daily: {
+        [todayKey]: { sessions: 2, characters: 200, audioMs: 8_000 },
+      },
+      hourly: { '10': 200 },
+      actions: {
+        backfilled: true,
+        translate: {
+          calls: 6,
+          hubCalls: 5,
+          characters: 300,
+          totalTokens: 2400,
+          hubTokens: 2000,
+          promptTokens: 1500,
+          completionTokens: 900,
+          hubPromptTokens: 1200,
+          hubCompletionTokens: 800,
+          estimatedCalls: 0,
+        },
+        polish: {
+          calls: 4,
+          hubCalls: 3,
+          characters: 180,
+          totalTokens: 1600,
+          hubTokens: 1200,
+          promptTokens: 1000,
+          completionTokens: 600,
+          hubPromptTokens: 700,
+          hubCompletionTokens: 500,
+          estimatedCalls: 1,
+        },
+        explain: {
+          calls: 2,
+          hubCalls: 2,
+          characters: 90,
+          totalTokens: 800,
+          hubTokens: 800,
+          promptTokens: 400,
+          completionTokens: 400,
+          hubPromptTokens: 400,
+          hubCompletionTokens: 400,
+          estimatedCalls: 0,
+        },
+        hourlyCalls: { '10': 4, '14': 8 },
+        daily: {
+          [todayKey]: {
+            translateCalls: 2,
+            polishCalls: 1,
+            explainCalls: 1,
+            translateTokens: 900,
+            polishTokens: 400,
+            explainTokens: 350,
+            hubCalls: 3,
+            hubTokens: 1350,
+            totalTokens: 1650,
+            characters: 120,
+          },
+          [yesterdayKey]: {
+            translateCalls: 4,
+            polishCalls: 3,
+            explainCalls: 1,
+            translateTokens: 1500,
+            polishTokens: 1200,
+            explainTokens: 450,
+            hubCalls: 7,
+            hubTokens: 2650,
+            totalTokens: 3150,
+            characters: 450,
+          },
+        },
+      },
+    }
+
+    const withHistory = computeStats([], stored, 7, [])
+    const withoutHistory = computeStats([], stored, 7, [])
+    expect(withoutHistory).toEqual(withHistory)
+    expect(withoutHistory.actions.totalCalls).toBe(12)
+    expect(withoutHistory.actions.hubTotalCalls).toBe(10)
+    expect(withoutHistory.actions.totalTokens).toBe(4800)
+    expect(withoutHistory.actions.hubTotalTokens).toBe(4000)
+    expect(withoutHistory.actions.hasEstimatedTokens).toBe(true)
+    expect(withoutHistory.actions.activeToolKinds).toBe(3)
+    expect(withoutHistory.actions.todayCalls).toBe(4)
+    expect(withoutHistory.actions.todayHubTokens).toBe(1350)
+    expect(withoutHistory.actions.recentCalls).toBe(12)
+    expect(withoutHistory.actions.daily[todayKey].voiceCalls).toBe(2)
+    expect(withoutHistory.actions.daily[todayKey].translateCalls).toBe(2)
+    expect(withoutHistory.actions.hourlyCalls[10]).toBe(4)
+    expect(withoutHistory.actions.hourlyCalls[14]).toBe(8)
+
+    const badges = computeBadges(withoutHistory)
+    expect(Object.keys(badges)).toHaveLength(ALL_BADGE_IDS.length)
+    expect(badges['first-translate']).toBe(true)
+    expect(badges['first-polish']).toBe(true)
+    expect(badges['first-explain']).toBe(true)
+    expect(badges['hub-all-rounder']).toBe(true)
+    expect(badges['action-pro']).toBe(false)
+    expect(badges['token-10k']).toBe(false)
+    expect(
+      computeBadges({ ...withoutHistory, actions: { ...withoutHistory.actions, totalCalls: 30 } })[
+        'action-pro'
+      ],
+    ).toBe(true)
+    expect(
+      computeBadges({
+        ...withoutHistory,
+        actions: { ...withoutHistory.actions, hubTotalTokens: 10_000 },
+      })['token-10k'],
+    ).toBe(true)
+  })
+
+  it('falls back to actionHistoryItems when stored.actions is absent', () => {
+    const items: ActionHistoryItem[] = [
+      {
+        id: 'a1',
+        kind: 'translate',
+        timestamp: now.getTime(),
+        original: 'hello',
+        result: '你好',
+        source: 'hub',
+        usage: { promptTokens: 40, completionTokens: 20, totalTokens: 60, estimated: false },
+      },
+      {
+        id: 'a2',
+        kind: 'explain',
+        timestamp: now.getTime(),
+        original: 'Promise',
+        result: '异步对象',
+        source: 'hub',
+        usage: { promptTokens: 100, completionTokens: 120, totalTokens: 220, estimated: false },
+      },
+    ]
+    const stats = computeStats([], null, 7, items)
+    expect(stats.actions.totalCalls).toBe(2)
+    expect(stats.actions.hubTotalCalls).toBe(2)
+    expect(stats.actions.hubTotalTokens).toBe(280)
+    expect(stats.actions.byKind.translate.calls).toBe(1)
+    expect(stats.actions.byKind.explain.calls).toBe(1)
+    expect(stats.actions.byKind.polish.calls).toBe(0)
+    expect(stats.actions.daily[todayKey].translateCalls).toBe(1)
+    expect(stats.actions.daily[todayKey].explainTokens).toBe(220)
   })
 })

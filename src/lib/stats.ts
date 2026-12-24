@@ -1,9 +1,11 @@
+import type { ActionHistoryItem, ActionHistoryKind } from '@/shared/types'
+
 export interface HistoryItem {
   id: string
   text: string
   timestamp: number
   duration?: number
-  /** `selection` = 选区动作替换前的原文快照（可回溯）；缺省 = 语音听写。 */
+  /** `selection` = 旧版选区动作替换前的原文快照（可回溯）；缺省 = 语音听写。 */
   source?: string
 }
 
@@ -46,12 +48,10 @@ export interface DictationStats {
   mostActiveWeekday: number | null
   /** 工作日（周一~周五）字符数占总字符比例 0..1；无数据 null */
   workdayShare: number | null
+  /** AI 工具箱（翻译 / 润色 / 解释说明）使用次数与 Hub/总 Token 消耗统计 */
+  actions: ActionSummary
 }
 
-/**
- * Rust `src-tauri/src/stats.rs` 独立持久化的累计统计（`voice-key-stats.json`，
- * serde camelCase）。只增不减：不受历史删除与 90 天保留裁剪影响。
- */
 export interface StoredDayStats {
   /** 当日成功识别会话数 */
   sessions: number
@@ -73,6 +73,141 @@ export interface StoredDictationStats {
   daily: Record<string, StoredDayStats>
   /** 本地小时键 `"0".."23"` -> 累计字符数（v3 迁移后恒有；serde BTreeMap<u8,_> 的键是字符串） */
   hourly: Record<string, number>
+  /** AI 工具箱独立累计统计（v4 起；老文件可能缺省） */
+  actions?: StoredActionStats
+}
+
+export interface StoredActionKindTotals {
+  calls: number
+  hubCalls: number
+  characters: number
+  totalTokens: number
+  hubTokens: number
+  promptTokens: number
+  completionTokens: number
+  hubPromptTokens: number
+  hubCompletionTokens: number
+  estimatedCalls: number
+}
+
+export interface StoredDailyActionStats {
+  translateCalls: number
+  polishCalls: number
+  explainCalls: number
+  translateTokens: number
+  polishTokens: number
+  explainTokens: number
+  hubCalls: number
+  hubTokens: number
+  totalTokens: number
+  characters: number
+}
+
+export interface StoredActionStats {
+  translate?: Partial<StoredActionKindTotals>
+  polish?: Partial<StoredActionKindTotals>
+  explain?: Partial<StoredActionKindTotals>
+  hourlyCalls?: Record<string, number>
+  daily?: Record<string, Partial<StoredDailyActionStats>>
+  backfilled?: boolean
+}
+
+export interface ActionKindSummary {
+  calls: number
+  hubCalls: number
+  characters: number
+  totalTokens: number
+  hubTokens: number
+  promptTokens: number
+  completionTokens: number
+  estimatedCalls: number
+  todayCalls: number
+  todayTokens: number
+  recentCalls: number
+  recentTokens: number
+}
+
+export interface DailyCombinedPoint {
+  voiceCalls: number
+  voiceCharacters: number
+  translateCalls: number
+  polishCalls: number
+  explainCalls: number
+  actionCalls: number
+  translateTokens: number
+  polishTokens: number
+  explainTokens: number
+  totalTokens: number
+  hubCalls: number
+  hubTokens: number
+  actionCharacters: number
+}
+
+export interface ActionSummary {
+  totalCalls: number
+  hubTotalCalls: number
+  totalTokens: number
+  hubTotalTokens: number
+  hasEstimatedTokens: boolean
+  todayCalls: number
+  todayHubCalls: number
+  todayTokens: number
+  todayHubTokens: number
+  recentCalls: number
+  recentHubCalls: number
+  recentTokens: number
+  recentHubTokens: number
+  activeToolKinds: number
+  byKind: Record<ActionHistoryKind, ActionKindSummary>
+  /** 本地日键 -> 合并每日语音与工具次数/Token 数据，供趋势图与活跃日历使用 */
+  daily: Record<string, DailyCombinedPoint>
+  /** 本地小时 0..23 -> AI 工具调用次数（24 桶），供活跃时段热力图按工具维度切换 */
+  hourlyCalls: number[]
+}
+
+export const ACTION_KINDS: readonly ActionHistoryKind[] = ['translate', 'polish', 'explain']
+
+export function createEmptyActionKindSummary(): ActionKindSummary {
+  return {
+    calls: 0,
+    hubCalls: 0,
+    characters: 0,
+    totalTokens: 0,
+    hubTokens: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    estimatedCalls: 0,
+    todayCalls: 0,
+    todayTokens: 0,
+    recentCalls: 0,
+    recentTokens: 0,
+  }
+}
+
+export function createEmptyActionSummary(): ActionSummary {
+  return {
+    totalCalls: 0,
+    hubTotalCalls: 0,
+    totalTokens: 0,
+    hubTotalTokens: 0,
+    hasEstimatedTokens: false,
+    todayCalls: 0,
+    todayHubCalls: 0,
+    todayTokens: 0,
+    todayHubTokens: 0,
+    recentCalls: 0,
+    recentHubCalls: 0,
+    recentTokens: 0,
+    recentHubTokens: 0,
+    activeToolKinds: 0,
+    byKind: {
+      translate: createEmptyActionKindSummary(),
+      polish: createEmptyActionKindSummary(),
+      explain: createEmptyActionKindSummary(),
+    },
+    daily: {},
+    hourlyCalls: new Array<number>(24).fill(0),
+  }
 }
 
 /**
@@ -103,6 +238,9 @@ const buildDateKey = (date: Date): string => {
   const day = String(date.getDate()).padStart(2, '0')
   return `${year}-${month}-${day}`
 }
+
+const safeNonNeg = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
 
 /** 峰值日：按 dayKey 升序遍历、严格大于 → 平局取最早的一天（与 Rust `BTreeMap` 序一致）。 */
 function derivePeak(daily: Map<string, number> | Record<string, number>): {
@@ -254,11 +392,260 @@ function deriveWeekdayStats(dailyCharacters: Record<string, number>): {
   return { mostActiveWeekday, workdayShare }
 }
 
+function ensureDailyCombined(
+  map: Record<string, DailyCombinedPoint>,
+  key: string,
+): DailyCombinedPoint {
+  let entry = map[key]
+  if (!entry) {
+    entry = {
+      voiceCalls: 0,
+      voiceCharacters: 0,
+      translateCalls: 0,
+      polishCalls: 0,
+      explainCalls: 0,
+      actionCalls: 0,
+      translateTokens: 0,
+      polishTokens: 0,
+      explainTokens: 0,
+      totalTokens: 0,
+      hubCalls: 0,
+      hubTokens: 0,
+      actionCharacters: 0,
+    }
+    map[key] = entry
+  }
+  return entry
+}
+
+/** 计算 AI 工具箱（翻译 / 润色 / 解释说明）与 Hub Token 消耗统计。 */
+function deriveActionSummary(
+  voiceDaily: Record<string, StoredDayStats> | null,
+  fallbackVoiceDaily: Map<string, { sessions: number; characters: number }>,
+  stored: StoredDictationStats | null | undefined,
+  actionHistoryItems: readonly ActionHistoryItem[],
+  rangeDays: number,
+  now: Date,
+): ActionSummary {
+  const todayKey = buildDateKey(now)
+  const recentKeys: string[] = []
+  for (let i = 0; i < rangeDays; i += 1) {
+    recentKeys.push(buildDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - i)))
+  }
+  const recentKeySet = new Set(recentKeys)
+
+  const daily: Record<string, DailyCombinedPoint> = {}
+  if (voiceDaily) {
+    for (const [key, day] of Object.entries(voiceDaily)) {
+      const pt = ensureDailyCombined(daily, key)
+      pt.voiceCalls = safeNonNeg(day.sessions)
+      pt.voiceCharacters = safeNonNeg(day.characters)
+    }
+  } else {
+    for (const [key, day] of fallbackVoiceDaily.entries()) {
+      const pt = ensureDailyCombined(daily, key)
+      pt.voiceCalls = safeNonNeg(day.sessions)
+      pt.voiceCharacters = safeNonNeg(day.characters)
+    }
+  }
+
+  const byKind: Record<ActionHistoryKind, ActionKindSummary> = {
+    translate: createEmptyActionKindSummary(),
+    polish: createEmptyActionKindSummary(),
+    explain: createEmptyActionKindSummary(),
+  }
+  const hourlyCalls = new Array<number>(24).fill(0)
+
+  if (stored?.actions) {
+    const sa = stored.actions
+    for (const kind of ACTION_KINDS) {
+      const raw = sa[kind]
+      byKind[kind].calls = safeNonNeg(raw?.calls)
+      byKind[kind].hubCalls = safeNonNeg(raw?.hubCalls)
+      byKind[kind].characters = safeNonNeg(raw?.characters)
+      byKind[kind].totalTokens = safeNonNeg(raw?.totalTokens)
+      byKind[kind].hubTokens = safeNonNeg(raw?.hubTokens)
+      byKind[kind].promptTokens = safeNonNeg(raw?.promptTokens)
+      byKind[kind].completionTokens = safeNonNeg(raw?.completionTokens)
+      byKind[kind].estimatedCalls = safeNonNeg(raw?.estimatedCalls)
+    }
+
+    for (const [key, rawDay] of Object.entries(sa.daily ?? {})) {
+      if (!rawDay) continue
+      const pt = ensureDailyCombined(daily, key)
+      const tc = safeNonNeg(rawDay.translateCalls)
+      const pc = safeNonNeg(rawDay.polishCalls)
+      const ec = safeNonNeg(rawDay.explainCalls)
+      const tt = safeNonNeg(rawDay.translateTokens)
+      const ptk = safeNonNeg(rawDay.polishTokens)
+      const etk = safeNonNeg(rawDay.explainTokens)
+      const hc = safeNonNeg(rawDay.hubCalls)
+      const htk = safeNonNeg(rawDay.hubTokens)
+      const ac = safeNonNeg(rawDay.characters)
+
+      pt.translateCalls += tc
+      pt.polishCalls += pc
+      pt.explainCalls += ec
+      pt.actionCalls += tc + pc + ec
+      pt.translateTokens += tt
+      pt.polishTokens += ptk
+      pt.explainTokens += etk
+      pt.totalTokens += safeNonNeg(rawDay.totalTokens) || tt + ptk + etk
+      pt.hubCalls += hc
+      pt.hubTokens += htk
+      pt.actionCharacters += ac
+
+      if (key === todayKey) {
+        byKind.translate.todayCalls += tc
+        byKind.translate.todayTokens += tt
+        byKind.polish.todayCalls += pc
+        byKind.polish.todayTokens += ptk
+        byKind.explain.todayCalls += ec
+        byKind.explain.todayTokens += etk
+      }
+      if (recentKeySet.has(key)) {
+        byKind.translate.recentCalls += tc
+        byKind.translate.recentTokens += tt
+        byKind.polish.recentCalls += pc
+        byKind.polish.recentTokens += ptk
+        byKind.explain.recentCalls += ec
+        byKind.explain.recentTokens += etk
+      }
+    }
+
+    for (const [key, value] of Object.entries(sa.hourlyCalls ?? {})) {
+      if (!/^\d{1,2}$/.test(key)) continue
+      const hour = Number(key)
+      if (hour <= 23 && Number.isFinite(value) && value >= 0) {
+        hourlyCalls[hour] += value
+      }
+    }
+  } else if (actionHistoryItems.length > 0) {
+    // stored 缺失（老版本回退 / get_stats 失败）时由动作历史实时聚合
+    for (const item of actionHistoryItems) {
+      if (!ACTION_KINDS.includes(item.kind)) continue
+      const summary = byKind[item.kind]
+      const isHub = item.source === 'hub'
+      const origChars = countCharacters(item.original)
+      const usage = item.usage
+      const totalTok = safeNonNeg(usage?.totalTokens)
+      const promptTok = safeNonNeg(usage?.promptTokens)
+      const completionTok = safeNonNeg(usage?.completionTokens)
+      const isEst = Boolean(usage?.estimated && totalTok > 0)
+      const itemDate = new Date(item.timestamp)
+      const key = buildDateKey(itemDate)
+      const hour = itemDate.getHours()
+
+      summary.calls += 1
+      summary.characters += origChars
+      summary.totalTokens += totalTok
+      summary.promptTokens += promptTok
+      summary.completionTokens += completionTok
+      if (isEst) summary.estimatedCalls += 1
+      if (isHub) {
+        summary.hubCalls += 1
+        summary.hubTokens += totalTok
+      }
+      if (key === todayKey) {
+        summary.todayCalls += 1
+        summary.todayTokens += totalTok
+      }
+      if (recentKeySet.has(key)) {
+        summary.recentCalls += 1
+        summary.recentTokens += totalTok
+      }
+      if (hour >= 0 && hour <= 23) {
+        hourlyCalls[hour] += 1
+      }
+
+      const pt = ensureDailyCombined(daily, key)
+      pt.actionCalls += 1
+      pt.totalTokens += totalTok
+      pt.actionCharacters += origChars
+      if (isHub) {
+        pt.hubCalls += 1
+        pt.hubTokens += totalTok
+      }
+      if (item.kind === 'translate') {
+        pt.translateCalls += 1
+        pt.translateTokens += totalTok
+      } else if (item.kind === 'polish') {
+        pt.polishCalls += 1
+        pt.polishTokens += totalTok
+      } else {
+        pt.explainCalls += 1
+        pt.explainTokens += totalTok
+      }
+    }
+  }
+
+  let totalCalls = 0
+  let hubTotalCalls = 0
+  let totalTokens = 0
+  let hubTotalTokens = 0
+  let hasEstimatedTokens = false
+  let todayCalls = 0
+  let todayHubCalls = 0
+  let todayTokens = 0
+  let todayHubTokens = 0
+  let recentCalls = 0
+  let recentHubCalls = 0
+  let recentTokens = 0
+  let recentHubTokens = 0
+  let activeToolKinds = 0
+
+  for (const kind of ACTION_KINDS) {
+    const s = byKind[kind]
+    totalCalls += s.calls
+    hubTotalCalls += s.hubCalls
+    totalTokens += s.totalTokens
+    hubTotalTokens += s.hubTokens
+    if (s.estimatedCalls > 0) hasEstimatedTokens = true
+    todayCalls += s.todayCalls
+    todayTokens += s.todayTokens
+    recentCalls += s.recentCalls
+    recentTokens += s.recentTokens
+    if (s.calls > 0) activeToolKinds += 1
+  }
+
+  const todayPoint = daily[todayKey]
+  if (todayPoint) {
+    todayHubCalls = todayPoint.hubCalls
+    todayHubTokens = todayPoint.hubTokens
+  }
+  for (const key of recentKeys) {
+    const pt = daily[key]
+    if (!pt) continue
+    recentHubCalls += pt.hubCalls
+    recentHubTokens += pt.hubTokens
+  }
+
+  return {
+    totalCalls,
+    hubTotalCalls,
+    totalTokens,
+    hubTotalTokens,
+    hasEstimatedTokens,
+    todayCalls,
+    todayHubCalls,
+    todayTokens,
+    todayHubTokens,
+    recentCalls,
+    recentHubCalls,
+    recentTokens,
+    recentHubTokens,
+    activeToolKinds,
+    byKind,
+    daily,
+    hourlyCalls,
+  }
+}
+
 /**
- * 从听写历史与 Rust 持久化统计计算概览（今日 / 近 N 天 / 累计 / 活跃天数 / 峰值日）。
+ * 从听写历史、动作历史与 Rust 持久化统计计算概览（今日 / 近 N 天 / 累计 / 活跃天数 / 峰值日 / AI 工具与 Token）。
  *
  * 合并语义：`stored` 存在时**所有字段**均取 `stored`（Rust 侧独立持久化、只增不减，
- * 历史删除 / 90 天裁剪不影响）——累计类直接读 `totals`；今日读 `daily[todayKey]`；
+ * 历史删除 / 裁剪不影响）——累计类直接读 `totals` 与 `actions`；今日读 `daily[todayKey]`；
  * 近 N 天按日历日求和 `daily`。`stored` 缺失（老版本回退 / `get_stats` 失败）时
  * 整体降级为纯历史实时聚合，不抛错（此时窗口字段才会随历史删除而缩水）。
  */
@@ -266,6 +653,7 @@ export function computeStats(
   historyItems: HistoryItem[],
   stored?: StoredDictationStats | null,
   rangeDays = 7,
+  actionHistoryItems: readonly ActionHistoryItem[] = [],
 ): DictationStats {
   // 统计口径 = 语音听写：选区动作原文（source: "selection"）只入史供回溯，
   // 从不走 Rust `record_add`，回退聚合必须同步排除（与 Rust 回填过滤一致）。
@@ -302,9 +690,15 @@ export function computeStats(
   )
 
   const historyDailyMap = new Map<string, number>()
+  const fallbackVoiceDaily = new Map<string, { sessions: number; characters: number }>()
   dictationItems.forEach((item) => {
     const key = buildDateKey(new Date(item.timestamp))
-    historyDailyMap.set(key, (historyDailyMap.get(key) ?? 0) + countCharacters(item.text))
+    const chars = countCharacters(item.text)
+    historyDailyMap.set(key, (historyDailyMap.get(key) ?? 0) + chars)
+    const day = fallbackVoiceDaily.get(key) ?? { sessions: 0, characters: 0 }
+    day.sessions += 1
+    day.characters += chars
+    fallbackVoiceDaily.set(key, day)
   })
 
   const storedToday = stored?.daily[buildDateKey(now)]
@@ -342,6 +736,14 @@ export function computeStats(
   const totalCharacters = stored ? stored.totals.characters : historyTotalCharacters
   const totalAudioMs = stored ? stored.totals.audioMs : historyTotalAudioMs
   const totalSessions = stored ? stored.totals.sessions : dictationItems.length
+  const actions = deriveActionSummary(
+    stored ? stored.daily : null,
+    fallbackVoiceDaily,
+    stored,
+    actionHistoryItems,
+    rangeDays,
+    now,
+  )
 
   return {
     totalSessions,
@@ -375,10 +777,11 @@ export function computeStats(
     dailyCharacters,
     mostActiveWeekday,
     workdayShare,
+    actions,
   }
 }
 
-/** 成就徽章清单（id 稳定，文案在 i18n `home.badge*`；可逐步扩，勿改已有 id）。 */
+/** 听写成就徽章清单（id 稳定，文案在 i18n `home.badge*`；可逐步扩，勿改已有 id）。 */
 export const DICTATION_BADGE_IDS = [
   'first-dictation',
   'chars-1k',
@@ -397,6 +800,20 @@ export const DICTATION_BADGE_IDS = [
 ] as const
 export type DictationBadgeId = (typeof DICTATION_BADGE_IDS)[number]
 
+/** AI 工具箱（翻译 / 润色 / 解释说明 / Hub / Token）成就徽章清单。 */
+export const ACTION_BADGE_IDS = [
+  'first-translate',
+  'first-polish',
+  'first-explain',
+  'hub-all-rounder',
+  'action-pro',
+  'token-10k',
+] as const
+export type ActionBadgeId = (typeof ACTION_BADGE_IDS)[number]
+
+export const ALL_BADGE_IDS = [...DICTATION_BADGE_IDS, ...ACTION_BADGE_IDS] as const
+export type AllBadgeId = DictationBadgeId | ActionBadgeId
+
 /** 热力图口径的峰值小时（严格大于取首个最大；全 0 时 -1）。 */
 function peakHourOf(hourly: number[]): number {
   let peak = -1
@@ -411,12 +828,16 @@ function peakHourOf(hourly: number[]): number {
 }
 
 /**
- * 纯前端推导徽章点亮态（[`DICTATION_BADGE_IDS`] 全集两态）。
- * 由累计 / 峰值日 / 最长连续 / 峰值小时推导，无独立存储。
- * 「早起鸟 / 夜猫子」按**峰值小时**落点判定（05–08 / 22–04），互斥。
+ * 纯前端推导成就点亮态（[`ALL_BADGE_IDS`] 全集两态：14 枚听写成就 + 6 枚 AI 工具箱/Hub 成就）。
+ * 由累计听写指标与 `actions` 工具/Token 指标推导，无独立存储。
+ * 「早起鸟 / 夜猫子」按听写峰值小时落点判定（05–08 / 22–04），互斥。
  */
-export function computeBadges(stats: DictationStats): Record<DictationBadgeId, boolean> {
+export function computeBadges(stats: DictationStats): Record<AllBadgeId, boolean> {
   const peakHour = peakHourOf(stats.hourly)
+  const actions = stats.actions ?? createEmptyActionSummary()
+  const translateCalls = actions.byKind.translate.calls
+  const polishCalls = actions.byKind.polish.calls
+  const explainCalls = actions.byKind.explain.calls
   return {
     'first-dictation': stats.totalSessions > 0,
     'chars-1k': stats.totalCharacters >= 1_000,
@@ -432,5 +853,11 @@ export function computeBadges(stats: DictationStats): Record<DictationBadgeId, b
     'audio-10h': stats.totalAudioMs >= 36_000_000,
     'early-bird': peakHour >= 5 && peakHour <= 8,
     'night-owl': peakHour >= 22 || (peakHour >= 0 && peakHour <= 4),
+    'first-translate': translateCalls >= 1,
+    'first-polish': polishCalls >= 1,
+    'first-explain': explainCalls >= 1,
+    'hub-all-rounder': translateCalls >= 1 && polishCalls >= 1 && explainCalls >= 1,
+    'action-pro': actions.totalCalls >= 30,
+    'token-10k': actions.hubTotalTokens >= 10_000,
   }
 }

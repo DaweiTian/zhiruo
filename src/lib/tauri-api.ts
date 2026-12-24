@@ -218,6 +218,7 @@ export const tauriApi = {
     invoke<boolean>('delete_action_history_item', { kind, id }),
   onActionHistoryUpdated: (cb: (payload: { kind?: string }) => void): Unsub =>
     listenAsync('action-history-updated', cb),
+  onStatsUpdated: (cb: () => void): Unsub => listenAsync('stats-updated', () => cb()),
 
   // lifetime stats (independent store; history deletion/pruning never resets it)
   getStats: () => invoke<StoredDictationStats>('get_stats'),

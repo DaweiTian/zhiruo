@@ -5,25 +5,28 @@ import {
   Gem,
   Hash,
   Headphones,
+  Languages,
   Library,
   Medal,
   Moon,
   Radio,
   Rocket,
+  Sparkles,
   Sunrise,
   Trophy,
+  Wand2,
   Zap,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { DICTATION_BADGE_IDS, type DictationBadgeId } from '@/lib/stats'
+import { ACTION_BADGE_IDS, ALL_BADGE_IDS, type AllBadgeId } from '@/lib/stats'
 import { useStatFormatters } from '@/lib/useStatFormatters'
 
 interface BadgeGridProps {
   /** `computeBadges` 产出的全集点亮态 */
-  badges: Record<DictationBadgeId, boolean>
+  badges: Record<AllBadgeId, boolean>
 }
 
-const BADGE_ICONS: Record<DictationBadgeId, ReactNode> = {
+const BADGE_ICONS: Record<AllBadgeId, ReactNode> = {
   'first-dictation': <Flag className="h-4 w-4" />,
   'chars-1k': <Hash className="h-4 w-4" />,
   'chars-10k': <BookOpen className="h-4 w-4" />,
@@ -38,11 +41,27 @@ const BADGE_ICONS: Record<DictationBadgeId, ReactNode> = {
   'audio-10h': <Radio className="h-4 w-4" />,
   'early-bird': <Sunrise className="h-4 w-4" />,
   'night-owl': <Moon className="h-4 w-4" />,
+  'first-translate': <Languages className="h-4 w-4" />,
+  'first-polish': <Sparkles className="h-4 w-4" />,
+  'first-explain': <BookOpen className="h-4 w-4" />,
+  'hub-all-rounder': <Wand2 className="h-4 w-4" />,
+  'action-pro': <Zap className="h-4 w-4" />,
+  'token-10k': <Gem className="h-4 w-4" />,
+}
+
+const ACTION_BADGE_SET = new Set<AllBadgeId>(ACTION_BADGE_IDS)
+
+function unlockedToneClass(id: AllBadgeId): string {
+  if (id === 'first-translate') return 'bg-tool-translate/15 text-tool-translate'
+  if (id === 'first-polish') return 'bg-tool-polish/16 text-tool-polish'
+  if (id === 'first-explain') return 'bg-tool-explain/15 text-tool-explain'
+  if (ACTION_BADGE_SET.has(id)) return 'bg-primary/18 text-primary'
+  return 'bg-primary/15 text-primary'
 }
 
 export default function BadgeGrid({ badges }: BadgeGridProps) {
   const { t } = useStatFormatters()
-  const unlockedCount = DICTATION_BADGE_IDS.filter((id) => badges[id]).length
+  const unlockedCount = ALL_BADGE_IDS.filter((id) => badges[id]).length
 
   return (
     <section className="overflow-hidden rounded-2xl border bg-border/60">
@@ -53,34 +72,41 @@ export default function BadgeGrid({ badges }: BadgeGridProps) {
         <div className="tnum text-[11px] text-muted-foreground">
           {t('home.badge.progress', {
             unlocked: unlockedCount,
-            total: DICTATION_BADGE_IDS.length,
+            total: ALL_BADGE_IDS.length,
           })}
         </div>
       </div>
       <div className="mt-px grid grid-cols-2 gap-px sm:grid-cols-4">
-        {DICTATION_BADGE_IDS.map((id) => {
+        {ALL_BADGE_IDS.map((id) => {
           const unlocked = badges[id]
+          const hint = t(`home.badge.${id}Hint`)
           return (
             <div
               key={id}
-              className={`flex items-center gap-2.5 bg-card px-4 py-3.5 ${
+              title={hint}
+              className={`flex items-center gap-2.5 bg-card px-3.5 py-3 transition-opacity ${
                 unlocked ? '' : 'opacity-45'
               }`}
             >
               <span
                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
-                  unlocked ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'
+                  unlocked ? unlockedToneClass(id) : 'bg-muted text-muted-foreground'
                 }`}
               >
                 {BADGE_ICONS[id]}
               </span>
-              <span
-                className={`text-[11px] font-medium leading-tight ${
-                  unlocked ? 'text-foreground' : 'text-muted-foreground'
-                }`}
-              >
-                {t(`home.badge.${id}`)}
-              </span>
+              <div className="min-w-0 flex-1">
+                <div
+                  className={`truncate text-[11.5px] font-medium leading-tight ${
+                    unlocked ? 'text-foreground' : 'text-muted-foreground'
+                  }`}
+                >
+                  {t(`home.badge.${id}`)}
+                </div>
+                <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-muted-foreground/80">
+                  {hint}
+                </div>
+              </div>
             </div>
           )
         })}

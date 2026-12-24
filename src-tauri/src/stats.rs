@@ -22,7 +22,9 @@
 //! count the remaining characters.
 
 use crate::config::stats_file;
-use crate::history::{HistoryItem, HistoryManager};
+use crate::history::{
+    ActionHistoryItem, ActionHistoryKind, ActionSource, HistoryItem, HistoryManager,
+};
 use chrono::{Local, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -31,7 +33,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const STATS_VERSION: u32 = 3;
+const STATS_VERSION: u32 = 4;
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -96,6 +98,63 @@ impl<'de> Deserialize<'de> for DayStats {
     }
 }
 
+/// 单类 AI 工具（翻译 / 润色 / 解释说明）的累计统计。
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ActionKindTotals {
+    /// 总调用次数（含快捷 Hub、快捷键与语音润色/翻译）。
+    pub calls: u64,
+    /// 快捷 Hub 区调用次数。
+    pub hub_calls: u64,
+    /// 累计处理原文字符数（非空白，见 `count_characters`）。
+    pub characters: u64,
+    /// 累计消耗 Token 总数（全部来源）。
+    pub total_tokens: u64,
+    /// 快捷 Hub 区累计消耗 Token 总数。
+    pub hub_tokens: u64,
+    /// 累计输入 Token 数（全部来源）。
+    pub prompt_tokens: u64,
+    /// 累计输出 Token 数（全部来源）。
+    pub completion_tokens: u64,
+    /// 快捷 Hub 区累计输入 Token 数。
+    pub hub_prompt_tokens: u64,
+    /// 快捷 Hub 区累计输出 Token 数。
+    pub hub_completion_tokens: u64,
+    /// 其中按本地估算计入 Token 的调用次数。
+    pub estimated_calls: u64,
+}
+
+/// AI 工具按本地日历日聚合（次数 + Token 消耗）。
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DailyActionStats {
+    pub translate_calls: u64,
+    pub polish_calls: u64,
+    pub explain_calls: u64,
+    pub translate_tokens: u64,
+    pub polish_tokens: u64,
+    pub explain_tokens: u64,
+    pub hub_calls: u64,
+    pub hub_tokens: u64,
+    pub total_tokens: u64,
+    pub characters: u64,
+}
+
+/// AI 工具箱（翻译 / 润色 / 解释说明）独立累计统计存储段。
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ActionStatsStore {
+    pub translate: ActionKindTotals,
+    pub polish: ActionKindTotals,
+    pub explain: ActionKindTotals,
+    /// 本地小时 `0..=23` -> AI 工具调用次数（供活跃时段热力图按「工具次数」维度查看）。
+    pub hourly_calls: BTreeMap<u8, u64>,
+    /// 本地日键 `YYYY-MM-DD` -> 当日各工具调用次数与 Token 消耗。
+    pub daily: BTreeMap<String, DailyActionStats>,
+    /// 历史动作记录一次性回填标记（升级后首启从已有动作历史补种，此后只增不减）。
+    pub backfilled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StatsStore {
@@ -106,7 +165,7 @@ pub struct StatsStore {
     #[serde(default = "default_stats_version")]
     pub version: u32,
     /// One-shot flag: lifetime totals were seeded from the raw history file.
-    /// Once true, history deletion / 90-day pruning can never change totals.
+    /// Once true, history deletion / retention pruning can never change totals.
     pub backfilled: bool,
     pub totals: StatsTotals,
     /// Local day key `YYYY-MM-DD` -> per-day stats. Active days = `daily.len()`;
@@ -118,6 +177,9 @@ pub struct StatsStore {
     /// hour (heatmap input). Absent hours simply have no count; BTreeMap keeps
     /// the JSON ordered 0 -> 23.
     pub hourly: BTreeMap<u8, u64>,
+    /// AI 工具箱（翻译 / 润色 / 解释说明）调用次数与 Token 消耗独立累计统计。
+    #[serde(default)]
+    pub actions: ActionStatsStore,
 }
 
 /// serde fallback for a MISSING `version` field (container `default` would
@@ -134,6 +196,7 @@ impl Default for StatsStore {
             totals: StatsTotals::default(),
             daily: BTreeMap::new(),
             hourly: BTreeMap::new(),
+            actions: ActionStatsStore::default(),
         }
     }
 }
@@ -213,6 +276,94 @@ impl StatsManager {
         *store.hourly.entry(hour_of(timestamp)).or_default() += chars;
     }
 
+    /// Fold one successful AI tool action (translate / polish / explain) into the store.
+    pub(crate) fn accumulate_action(
+        store: &mut StatsStore,
+        kind: ActionHistoryKind,
+        source: Option<ActionSource>,
+        original: &str,
+        usage: crate::llm::LlmUsage,
+        timestamp: u64,
+    ) {
+        let is_hub = source == Some(ActionSource::Hub);
+        let chars = count_characters(original);
+        let kind_totals = match kind {
+            ActionHistoryKind::Translate => &mut store.actions.translate,
+            ActionHistoryKind::Polish => &mut store.actions.polish,
+            ActionHistoryKind::Explain => &mut store.actions.explain,
+        };
+        kind_totals.calls += 1;
+        if is_hub {
+            kind_totals.hub_calls += 1;
+            kind_totals.hub_prompt_tokens += usage.prompt_tokens;
+            kind_totals.hub_completion_tokens += usage.completion_tokens;
+            kind_totals.hub_tokens += usage.total_tokens;
+        }
+        kind_totals.characters += chars;
+        kind_totals.prompt_tokens += usage.prompt_tokens;
+        kind_totals.completion_tokens += usage.completion_tokens;
+        kind_totals.total_tokens += usage.total_tokens;
+        if usage.estimated && usage.total_tokens > 0 {
+            kind_totals.estimated_calls += 1;
+        }
+
+        *store.actions.hourly_calls.entry(hour_of(timestamp)).or_default() += 1;
+
+        let day = store.actions.daily.entry(day_key(timestamp)).or_default();
+        day.characters += chars;
+        day.total_tokens += usage.total_tokens;
+        if is_hub {
+            day.hub_calls += 1;
+            day.hub_tokens += usage.total_tokens;
+        }
+        match kind {
+            ActionHistoryKind::Translate => {
+                day.translate_calls += 1;
+                day.translate_tokens += usage.total_tokens;
+            }
+            ActionHistoryKind::Polish => {
+                day.polish_calls += 1;
+                day.polish_tokens += usage.total_tokens;
+            }
+            ActionHistoryKind::Explain => {
+                day.explain_calls += 1;
+                day.explain_tokens += usage.total_tokens;
+            }
+        }
+    }
+
+    /// One-shot seeding of `actions` from existing action-history records on upgrade.
+    /// Idempotent: returns `false` and changes nothing once `actions.backfilled` is true.
+    pub fn backfill_actions_from_history(
+        store: &mut StatsStore,
+        action_items: &[ActionHistoryItem],
+    ) -> bool {
+        if store.actions.backfilled {
+            return false;
+        }
+        for item in action_items {
+            let usage = item
+                .usage
+                .map(|u| crate::llm::LlmUsage {
+                    prompt_tokens: u.prompt_tokens,
+                    completion_tokens: u.completion_tokens,
+                    total_tokens: u.total_tokens,
+                    estimated: u.estimated,
+                })
+                .unwrap_or_default();
+            Self::accumulate_action(
+                store,
+                item.kind,
+                item.source,
+                &item.original,
+                usage,
+                item.timestamp,
+            );
+        }
+        store.actions.backfilled = true;
+        true
+    }
+
     /// One-shot seeding from the RAW history items (pass `HistoryManager::
     /// load_raw()`, which unlike `get_all()` does NOT apply a read-time prune;
     /// contents are still bounded by the write-time 90-day prune, see the
@@ -264,10 +415,20 @@ impl StatsManager {
         true
     }
 
+    #[cfg(test)]
     fn load_or_backfill_from(path: &Path, raw_items: &[HistoryItem]) -> StatsStore {
+        Self::load_or_backfill_all_from(path, raw_items, &[])
+    }
+
+    fn load_or_backfill_all_from(
+        path: &Path,
+        raw_items: &[HistoryItem],
+        raw_action_items: &[ActionHistoryItem],
+    ) -> StatsStore {
         let mut store = Self::load_from(path);
         let mut dirty = Self::backfill_from_history(&mut store, raw_items);
         dirty |= Self::backfill_hourly(&mut store, raw_items);
+        dirty |= Self::backfill_actions_from_history(&mut store, raw_action_items);
         if dirty {
             if let Err(e) = Self::save_to(path, &store) {
                 log::warn!("stats backfill save failed: {e}");
@@ -283,7 +444,11 @@ impl StatsManager {
     /// [`STATS_LOCK`] so a concurrent `record_add_at_in` can never be lost.
     pub fn get() -> StatsStore {
         let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::load_or_backfill_from(&stats_file(), &HistoryManager::load_raw())
+        Self::load_or_backfill_all_from(
+            &stats_file(),
+            &HistoryManager::load_raw(),
+            &crate::history::ActionHistoryManager::load_raw(),
+        )
     }
 
     /// Record one successful transcription into lifetime stats.
@@ -320,8 +485,63 @@ impl StatsManager {
         // (see [`STATS_LOCK`]): concurrent `get` / `record_add` calls can never
         // interleave and drop one accumulation.
         let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut store = Self::load_or_backfill_from(path, raw_items);
+        let mut store = Self::load_or_backfill_all_from(
+            path,
+            raw_items,
+            &crate::history::ActionHistoryManager::load_raw(),
+        );
         Self::accumulate(&mut store, text, duration_ms, timestamp);
+        Self::save_to(path, &store)
+    }
+
+    /// Record one successful AI tool action (translate / polish / explain) + token usage.
+    ///
+    /// ORDERING: call this BEFORE `ActionHistoryManager::add_with_meta` for the same item
+    /// so first-run `backfill_actions_from_history` never double-counts it.
+    pub fn record_action(
+        kind: ActionHistoryKind,
+        source: ActionSource,
+        original: &str,
+        result: &str,
+        usage: crate::llm::LlmUsage,
+    ) -> Result<(), String> {
+        let _ = result;
+        Self::record_action_at(kind, source, original, usage, now_ms())
+    }
+
+    pub(crate) fn record_action_at(
+        kind: ActionHistoryKind,
+        source: ActionSource,
+        original: &str,
+        usage: crate::llm::LlmUsage,
+        timestamp: u64,
+    ) -> Result<(), String> {
+        Self::record_action_at_in(
+            &stats_file(),
+            &HistoryManager::load_raw(),
+            &crate::history::ActionHistoryManager::load_raw(),
+            kind,
+            source,
+            original,
+            usage,
+            timestamp,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_action_at_in(
+        path: &Path,
+        raw_items: &[HistoryItem],
+        raw_action_items: &[ActionHistoryItem],
+        kind: ActionHistoryKind,
+        source: ActionSource,
+        original: &str,
+        usage: crate::llm::LlmUsage,
+        timestamp: u64,
+    ) -> Result<(), String> {
+        let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut store = Self::load_or_backfill_all_from(path, raw_items, raw_action_items);
+        Self::accumulate_action(&mut store, kind, Some(source), original, usage, timestamp);
         Self::save_to(path, &store)
     }
 }
@@ -663,6 +883,155 @@ mod tests {
         assert_eq!(store.version, STATS_VERSION);
         let hour = hour_of(items[0].timestamp);
         assert_eq!(store.hourly.get(&hour).copied().unwrap_or(0), 4);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn record_action_tracks_hub_and_all_sources_independently_of_voice_stats() {
+        let path = temp_path("action-stats");
+        let ts = now_ms();
+        let usage1 = crate::llm::LlmUsage {
+            prompt_tokens: 80,
+            completion_tokens: 40,
+            total_tokens: 120,
+            estimated: false,
+        };
+        let usage2 = crate::llm::LlmUsage {
+            prompt_tokens: 50,
+            completion_tokens: 30,
+            total_tokens: 80,
+            estimated: true,
+        };
+
+        // Hub 翻译
+        StatsManager::record_action_at_in(
+            &path,
+            &[],
+            &[],
+            ActionHistoryKind::Translate,
+            ActionSource::Hub,
+            "hello world",
+            usage1,
+            ts,
+        )
+        .expect("record hub translate");
+
+        // Hub 润色
+        StatsManager::record_action_at_in(
+            &path,
+            &[],
+            &[],
+            ActionHistoryKind::Polish,
+            ActionSource::Hub,
+            "今天天气很好",
+            usage2,
+            ts,
+        )
+        .expect("record hub polish");
+
+        // 语音听写润色（计入润色总次数与总 Token，但不计入 Hub Token）
+        StatsManager::record_action_at_in(
+            &path,
+            &[],
+            &[],
+            ActionHistoryKind::Polish,
+            ActionSource::Dictation,
+            "语音口述内容",
+            usage1,
+            ts,
+        )
+        .expect("record dictation polish");
+
+        // Hub 解释说明
+        StatsManager::record_action_at_in(
+            &path,
+            &[],
+            &[],
+            ActionHistoryKind::Explain,
+            ActionSource::Hub,
+            "async await",
+            usage1,
+            ts,
+        )
+        .expect("record hub explain");
+
+        let store = StatsManager::load_from(&path);
+        assert_eq!(store.version, STATS_VERSION);
+        // 语音听写统计完全不受影响
+        assert_eq!(store.totals.sessions, 0);
+        assert_eq!(store.totals.characters, 0);
+        // 翻译：1次（Hub 1次，120 tokens，Hub 120 tokens）
+        assert_eq!(store.actions.translate.calls, 1);
+        assert_eq!(store.actions.translate.hub_calls, 1);
+        assert_eq!(store.actions.translate.total_tokens, 120);
+        assert_eq!(store.actions.translate.hub_tokens, 120);
+        // 润色：2次（Hub 1次 + 语音听写1次，总 200 tokens，Hub 80 tokens，估算1次）
+        assert_eq!(store.actions.polish.calls, 2);
+        assert_eq!(store.actions.polish.hub_calls, 1);
+        assert_eq!(store.actions.polish.total_tokens, 200);
+        assert_eq!(store.actions.polish.hub_tokens, 80);
+        assert_eq!(store.actions.polish.estimated_calls, 1);
+        // 解释说明：1次（Hub 1次，120 tokens，Hub 120 tokens）
+        assert_eq!(store.actions.explain.calls, 1);
+        assert_eq!(store.actions.explain.hub_calls, 1);
+        assert_eq!(store.actions.explain.total_tokens, 120);
+        assert_eq!(store.actions.explain.hub_tokens, 120);
+        // 按日与小时桶汇总正确
+        let day = store.actions.daily.get(&day_key(ts)).expect("action day");
+        assert_eq!(day.translate_calls, 1);
+        assert_eq!(day.polish_calls, 2);
+        assert_eq!(day.explain_calls, 1);
+        assert_eq!(day.hub_calls, 3);
+        assert_eq!(day.hub_tokens, 320);
+        assert_eq!(day.total_tokens, 440);
+        assert_eq!(store.actions.hourly_calls.get(&hour_of(ts)), Some(&4));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn backfill_actions_from_history_is_idempotent_and_survives_deletion() {
+        let path = temp_path("action-backfill");
+        let ts = now_ms();
+        let existing_actions = vec![
+            ActionHistoryItem {
+                id: "a1".into(),
+                kind: ActionHistoryKind::Translate,
+                timestamp: ts,
+                original: "hello".into(),
+                result: "你好".into(),
+                target_language: Some("chinese".into()),
+                source: Some(ActionSource::Hub),
+                usage: Some(crate::history::ActionTokenUsage {
+                    prompt_tokens: 30,
+                    completion_tokens: 20,
+                    total_tokens: 50,
+                    estimated: false,
+                }),
+            },
+            ActionHistoryItem {
+                id: "a2".into(),
+                kind: ActionHistoryKind::Explain,
+                timestamp: ts,
+                original: "Mutex".into(),
+                result: "互斥锁".into(),
+                target_language: None,
+                source: Some(ActionSource::Hub),
+                usage: None,
+            },
+        ];
+
+        let seeded = StatsManager::load_or_backfill_all_from(&path, &[], &existing_actions);
+        assert!(seeded.actions.backfilled);
+        assert_eq!(seeded.actions.translate.calls, 1);
+        assert_eq!(seeded.actions.translate.hub_calls, 1);
+        assert_eq!(seeded.actions.translate.hub_tokens, 50);
+        assert_eq!(seeded.actions.explain.calls, 1);
+        assert_eq!(seeded.actions.explain.hub_calls, 1);
+
+        // 清空动作历史后再次加载：统计保持不变，不缩水、不重复回填
+        let after_clear = StatsManager::load_or_backfill_all_from(&path, &[], &[]);
+        assert_eq!(after_clear.actions, seeded.actions);
         let _ = fs::remove_file(&path);
     }
 }

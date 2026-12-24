@@ -238,10 +238,14 @@ function ChartLegendContent({
   payload,
   verticalAlign = 'bottom',
   nameKey,
+  hiddenSeries,
+  onItemClick,
 }: React.ComponentProps<'div'> &
   Pick<RechartsPrimitive.LegendProps, 'payload' | 'verticalAlign'> & {
     hideIcon?: boolean
     nameKey?: string
+    hiddenSeries?: Record<string, boolean>
+    onItemClick?: (key: string) => void
   }) {
   const { config } = useChart()
 
@@ -252,7 +256,7 @@ function ChartLegendContent({
   return (
     <div
       className={cn(
-        'flex items-center justify-center gap-4',
+        'flex flex-wrap items-center justify-center gap-4',
         verticalAlign === 'top' ? 'pb-3' : 'pt-3',
         className,
       )}
@@ -262,12 +266,36 @@ function ChartLegendContent({
         .map((item) => {
           const key = `${nameKey || item.dataKey || 'value'}`
           const itemConfig = getPayloadConfigFromPayload(config, item, key)
+          const configKey =
+            typeof item.dataKey === 'string'
+              ? item.dataKey
+              : typeof item.value === 'string'
+                ? item.value
+                : key
+          const isHidden = Boolean(hiddenSeries?.[configKey])
 
           return (
             <div
               key={item.value}
+              role={onItemClick ? 'button' : undefined}
+              tabIndex={onItemClick ? 0 : undefined}
+              aria-pressed={onItemClick ? !isHidden : undefined}
+              onClick={onItemClick ? () => onItemClick(configKey) : undefined}
+              onKeyDown={
+                onItemClick
+                  ? (event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        onItemClick(configKey)
+                      }
+                    }
+                  : undefined
+              }
               className={cn(
-                '[&>svg]:text-muted-foreground flex items-center gap-1.5 [&>svg]:h-3 [&>svg]:w-3',
+                '[&>svg]:text-muted-foreground flex items-center gap-1.5 transition-opacity [&>svg]:h-3 [&>svg]:w-3',
+                onItemClick &&
+                  'cursor-pointer select-none rounded px-1 py-0.5 hover:bg-secondary/70',
+                isHidden && 'opacity-35 line-through',
               )}
             >
               {itemConfig?.icon && !hideIcon ? (

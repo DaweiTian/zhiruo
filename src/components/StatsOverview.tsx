@@ -32,15 +32,15 @@ function StatCell({
   sub?: ReactNode
 }) {
   return (
-    <div className="flex flex-col gap-2 bg-card px-5 py-5">
+    <div className="flex min-w-0 flex-col gap-2 bg-card px-5 py-4.5">
       <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
-        <span className="text-primary/70">{icon}</span>
-        {label}
+        <span className="shrink-0 text-primary/70">{icon}</span>
+        <span className="truncate">{label}</span>
       </div>
-      <div className="tnum font-display text-[24px] font-bold tracking-tight text-foreground">
+      <div className="tnum truncate font-display text-[23px] font-bold tracking-tight text-foreground">
         {value}
       </div>
-      {sub ? <div className="mt-auto text-[11px] text-muted-foreground">{sub}</div> : null}
+      {sub ? <div className="mt-auto truncate text-[11px] text-muted-foreground">{sub}</div> : null}
     </div>
   )
 }

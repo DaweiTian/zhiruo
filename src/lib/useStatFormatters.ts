@@ -2,13 +2,24 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { getLocale } from '@/shared/i18n'
 
-/** 缁熶竴鐨勬暟瀛?/ 鏃堕暱 / 宄板€兼棩鏍煎紡鍖栵紝渚涗富椤典笌缁熻缁勪欢鍏辩敤銆?*/
+/** 统一的数字 / 时长 / Token / 峰值日格式化 Hook，供主页与统计组件共用。 */
 export function useStatFormatters() {
   const { t, i18n } = useTranslation()
   const locale = getLocale(i18n.language)
   const numberFormatter = useMemo(() => new Intl.NumberFormat(locale), [locale])
+  const compactFormatter = useMemo(
+    () => new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }),
+    [locale],
+  )
 
   const formatNumber = (value: number): string => numberFormatter.format(value)
+
+  /** Token 数格式化：万位及以上用紧凑记法（如 12.5K / 1.2M），小于 10,000 保留千分位整数。 */
+  const formatTokens = (value: number): string => {
+    const safe = Math.max(0, Math.round(value))
+    if (safe >= 10_000) return compactFormatter.format(safe)
+    return numberFormatter.format(safe)
+  }
 
   const formatDuration = (milliseconds: number): string => {
     const totalMinutes = Math.round(milliseconds / 60000)
@@ -58,6 +69,7 @@ export function useStatFormatters() {
     t,
     locale,
     formatNumber,
+    formatTokens,
     formatDuration,
     formatDurationPrecise,
     formatPeakDay,

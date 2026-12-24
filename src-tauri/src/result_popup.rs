@@ -427,14 +427,20 @@ pub(crate) fn spawn_background_action<R: Runtime>(
     tokio::spawn(async move {
         let outcome = match action {
             SelectionAction::Translate => {
-                translate::translate_text_only(&app, &original, target_language.as_deref()).await
+                translate::translate_text_only_with_usage(&app, &original, target_language.as_deref())
+                    .await
             }
-            SelectionAction::Polish => translate::polish_text_only(&app, &original).await,
-            SelectionAction::Explain => translate::explain_text_only(&app, &original).await,
+            SelectionAction::Polish => {
+                translate::polish_text_only_with_usage(&app, &original).await
+            }
+            SelectionAction::Explain => {
+                translate::explain_text_only_with_usage(&app, &original).await
+            }
         };
 
         // 若用户已取消、已关闭或已发起更新任务，静默丢弃迟到结果。
-        let mut recorded_action_output: Option<(String, Option<String>)> = None;
+        let mut recorded_action_output: Option<(String, Option<String>, crate::llm::LlmUsage)> =
+            None;
         let (payload, keep_user_pos) = {
             let mut session = lock_session();
             if session.job_id != job_id {
@@ -450,10 +456,10 @@ pub(crate) fn spawn_background_action<R: Runtime>(
             session.note.clear();
             session.can_insert = can_insert_for(action);
             match outcome {
-                Ok(output) => {
+                Ok((output, usage)) => {
                     session.phase = ResultPhase::Ready;
                     session.content = output.clone();
-                    recorded_action_output = Some((output.clone(), resolved_target.clone()));
+                    recorded_action_output = Some((output.clone(), resolved_target.clone(), usage));
                     if can_insert_for(action) {
                         session.staged_insert = Some(StagedInsert {
                             job_id,
@@ -476,14 +482,17 @@ pub(crate) fn spawn_background_action<R: Runtime>(
             (build_payload(&session), session.user_moved)
         };
 
-        // 翻译 / 润色改写 / 解释说明成功产出结果后写入对应 AI 动作历史，并通知主窗实时刷新。
-        if let Some((output_for_history, lang_for_history)) = recorded_action_output {
-            translate::record_action_history_later(
+        // 快捷 Hub 的翻译 / 润色改写 / 解释说明成功产出结果后累计工具与 Hub Token 统计、写入对应历史，
+        // 并通知主窗实时刷新历史页与主页统计。
+        if let Some((output_for_history, lang_for_history, usage)) = recorded_action_output {
+            translate::record_action_success_later(
                 &app,
                 action.history_kind(),
+                crate::history::ActionSource::Hub,
                 original.clone(),
                 output_for_history,
                 lang_for_history,
+                usage,
             );
         }
 

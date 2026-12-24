@@ -439,21 +439,43 @@ pub(crate) async fn capture_selection_text() -> Result<Option<String>, String> {
     Ok(original.filter(|text| !text.trim().is_empty()))
 }
 
-/// 异步写入一条 AI 动作历史（翻译 / 润色 / 解释说明），完成后通知主窗实时刷新对应历史页。
-pub(crate) fn record_action_history_later<R: Runtime>(
+/// 异步记录一次成功的 AI 工具调用：先累计入 `StatsManager`（避免首启回填双计），
+/// 再写入 `ActionHistoryManager`，最后通知主窗刷新历史页与主页统计。
+pub(crate) fn record_action_success_later<R: Runtime>(
     app: &AppHandle<R>,
     kind: crate::history::ActionHistoryKind,
+    source: crate::history::ActionSource,
     original: String,
     result: String,
     target_language: Option<String>,
+    usage: llm::LlmUsage,
 ) {
     let kind_str = kind.as_str();
     let app_for_event = app.clone();
     tokio::spawn(async move {
+        let orig_for_stats = original.clone();
+        let res_for_stats = result.clone();
         let recorded = tokio::task::spawn_blocking(move || {
-            crate::history::ActionHistoryManager::add(kind, original, result, target_language)
+            if let Err(e) = crate::stats::StatsManager::record_action(
+                kind,
+                source,
+                &orig_for_stats,
+                &res_for_stats,
+                usage,
+            ) {
+                log::warn!("stats: record {kind_str} action failed: {e}");
+            }
+            crate::history::ActionHistoryManager::add_with_meta(
+                kind,
+                original,
+                result,
+                target_language,
+                Some(source),
+                Some(usage.into()),
+            )
         })
         .await;
+        crate::events::stats_updated(&app_for_event);
         match recorded {
             Ok(Ok(_)) => {
                 crate::events::action_history_updated(&app_for_event, kind_str);
@@ -484,64 +506,65 @@ pub(crate) fn resolve_target_language<R: Runtime>(
     }
 }
 
-/// 仅执行翻译并返回清洗后的译文，不改动剪贴板与选区（供 Hub 后台结果浮窗与
+/// 仅执行翻译并返回清洗后的译文与 Token 消耗，不改动剪贴板与选区（供 Hub 后台结果浮窗与
 /// 快捷键翻译共享调用）。
-pub(crate) async fn translate_text_only<R: Runtime>(
+pub(crate) async fn translate_text_only_with_usage<R: Runtime>(
     app: &AppHandle<R>,
     original: &str,
     target_language: Option<&str>,
-) -> Result<String, String> {
+) -> Result<(String, llm::LlmUsage), String> {
     let config = app
         .try_state::<AppState>()
         .map(|s| s.config.load())
         .unwrap_or_default();
     let resolved_language = resolve_target_language(app, target_language);
-    let processed = llm::translate_text(original, &resolved_language, &config.llm_refine)
-        .await
-        .map_err(|e| format!("翻译失败：{e}"))?;
+    let (processed, usage) =
+        llm::translate_text_with_usage(original, &resolved_language, &config.llm_refine)
+            .await
+            .map_err(|e| format!("翻译失败：{e}"))?;
     let processed = crate::inject::strip_control_chars(&processed);
     if processed.trim().is_empty() {
         return Err("处理结果为空，未写回内容，已保留原文。".into());
     }
-    Ok(processed)
+    Ok((processed, usage))
 }
 
-/// 仅执行润色改写并返回清洗后的文本，不改动剪贴板与选区（供 Hub 后台结果浮窗使用，
+/// 仅执行润色改写并返回清洗后的文本与 Token 消耗，不改动剪贴板与选区（供 Hub 后台结果浮窗使用，
 /// 即使在不可编辑区域选中文字也能安全产出、查看与复制）。
-pub(crate) async fn polish_text_only<R: Runtime>(
+pub(crate) async fn polish_text_only_with_usage<R: Runtime>(
     app: &AppHandle<R>,
     original: &str,
-) -> Result<String, String> {
+) -> Result<(String, llm::LlmUsage), String> {
     let config = app
         .try_state::<AppState>()
         .map(|s| s.config.load())
         .unwrap_or_default();
-    let processed = llm::polish_text(original, &config.llm_refine)
+    let (processed, usage) = llm::polish_text_with_usage(original, &config.llm_refine)
         .await
         .map_err(|e| format!("润色失败：{e}"))?;
     let processed = crate::inject::strip_control_chars(&processed);
     if processed.trim().is_empty() {
         return Err("处理结果为空，未写回内容，已保留原文。".into());
     }
-    Ok(processed)
+    Ok((processed, usage))
 }
 
-/// 仅执行解释说明并返回文本，不改动剪贴板与选区（供 Hub 后台结果浮窗使用）。
-pub(crate) async fn explain_text_only<R: Runtime>(
+/// 仅执行解释说明并返回文本与 Token 消耗，不改动剪贴板与选区（供 Hub 后台结果浮窗使用）。
+pub(crate) async fn explain_text_only_with_usage<R: Runtime>(
     app: &AppHandle<R>,
     original: &str,
-) -> Result<String, String> {
+) -> Result<(String, llm::LlmUsage), String> {
     let config = app
         .try_state::<AppState>()
         .map(|s| s.config.load())
         .unwrap_or_default();
-    let processed = llm::explain_text(original, &config.llm_refine)
+    let (processed, usage) = llm::explain_text_with_usage(original, &config.llm_refine)
         .await
         .map_err(|e| format!("解释失败：{e}"))?;
     if processed.trim().is_empty() {
         return Err("处理结果为空，已保留原文。".into());
     }
-    Ok(processed)
+    Ok((processed, usage))
 }
 
 /// 翻译快捷键专用路径：执行翻译并尝试直接替换选区；若复查未通过（选中内容不可编辑或已变化）
@@ -559,36 +582,38 @@ async fn run_with_text_for_hotkey<R: Runtime>(
         .map(|s| s.config.load())
         .unwrap_or_default();
 
-    let processed = match action {
-        SelectionAction::Translate => translate_text_only(app, original, target_language)
+    let (raw_processed, usage) = match action {
+        SelectionAction::Translate => translate_text_only_with_usage(app, original, target_language)
             .await
             .map_err(|e| (e, None))?,
-        SelectionAction::Polish => llm::polish_text(original, &config.llm_refine)
+        SelectionAction::Polish => llm::polish_text_with_usage(original, &config.llm_refine)
             .await
             .map_err(|e| (format!("润色失败：{e}"), None))?,
-        SelectionAction::Explain => llm::explain_text(original, &config.llm_refine)
+        SelectionAction::Explain => llm::explain_text_with_usage(original, &config.llm_refine)
             .await
             .map_err(|e| (format!("解释失败：{e}"), None))?,
     };
+    if raw_processed.trim().is_empty() {
+        return Err(("处理结果为空，未写回内容，已保留原文。".into(), None));
+    }
+
+    let processed = crate::inject::strip_control_chars(&raw_processed);
     if processed.trim().is_empty() {
         return Err(("处理结果为空，未写回内容，已保留原文。".into(), None));
     }
 
-    let processed = crate::inject::strip_control_chars(&processed);
-    if processed.trim().is_empty() {
-        return Err(("处理结果为空，未写回内容，已保留原文。".into(), None));
-    }
-
-    // 选区动作（翻译 / 润色 / 解释说明）成功产出结果后立即写入对应动作历史，
+    // 选区动作（翻译 / 润色 / 解释说明）成功产出结果后立即累计统计并写入对应动作历史，
     // 无论目标选区是否可编辑、直接替换是否成功，并通知主窗实时刷新。
     let resolved_target = (action == SelectionAction::Translate)
         .then(|| resolve_target_language(app, target_language));
-    record_action_history_later(
+    record_action_success_later(
         app,
         action.history_kind(),
+        crate::history::ActionSource::Hotkey,
         original.to_string(),
         processed.clone(),
         resolved_target,
+        usage,
     );
 
     if !action.replaces_selection() {

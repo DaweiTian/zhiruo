@@ -221,10 +221,10 @@ export default function MainLayout({ children, currentRoute }: MainLayoutProps) 
           </button>
         </div>
 
-        {/* 右侧内容（左 gutter 已并入侧栏，这里只留上/右/下边距） */}
-        <main className="flex-1 py-3 pr-3">
+        {/* 右侧内容（左 gutter 已并入侧栏，这里只留上/右/下边距；`min-w-0` 防止内部宽内容撑破窗口右缘） */}
+        <main className="min-w-0 flex-1 py-3 pr-3">
           <div className="h-full overflow-hidden rounded-2xl border bg-background">
-            <div className="vk-scroll h-full overflow-auto">{children}</div>
+            <div className="vk-scroll h-full overflow-x-hidden overflow-y-auto">{children}</div>
           </div>
         </main>
       </div>

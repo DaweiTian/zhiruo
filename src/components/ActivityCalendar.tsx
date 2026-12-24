@@ -139,13 +139,13 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
         </div>
       </div>
       <div className="mt-3 overflow-x-auto pb-1">
-        <div className="flex w-max gap-[3px]">
+        <div className="flex w-max gap-[2px]">
           {/* 星期行标（周一 / 周三 / 周五） */}
-          <div className="mr-1 flex w-6 flex-col gap-[3px] pt-[15px]">
+          <div className="mr-1 flex w-6 flex-col gap-[2px] pt-[15px]">
             {[0, 1, 2, 3, 4, 5, 6].map((iso) => (
               <div
                 key={iso}
-                className="flex h-[11px] items-center justify-end text-[9px] leading-none text-muted-foreground"
+                className="flex h-[10px] items-center justify-end text-[9px] leading-none text-muted-foreground"
               >
                 {/* 行标只出 周一 / 周三 / 周五（GitHub 贡献条同款稀疏标签） */}
                 {[0, 2, 4].includes(iso) ? formatWeekday(iso) : ''}
@@ -154,28 +154,28 @@ export default function ActivityCalendar({ dailyCharacters }: ActivityCalendarPr
           </div>
           <div>
             {/* 月标签行 */}
-            <div className="flex h-[12px] gap-[3px]">
+            <div className="flex h-[12px] gap-[2px]">
               {weeks.map((week) => (
                 <div
                   key={`m-${week.id}`}
-                  className="w-[11px] whitespace-nowrap text-[9px] leading-none text-muted-foreground"
+                  className="w-[10px] whitespace-nowrap text-[9px] leading-none text-muted-foreground"
                 >
                   {week.monthLabel}
                 </div>
               ))}
             </div>
             {/* 周列 */}
-            <div className="mt-[3px] flex gap-[3px]">
+            <div className="mt-[3px] flex gap-[2px]">
               {weeks.map((week) => (
-                <div key={week.id} className="flex flex-col gap-[3px]">
+                <div key={week.id} className="flex flex-col gap-[2px]">
                   {week.days.map((day, index) =>
                     day.key === null ? (
-                      <span key={`f-${week.id}-${index}`} className="h-[11px] w-[11px]" />
+                      <span key={`f-${week.id}-${index}`} className="h-[10px] w-[10px]" />
                     ) : (
                       <span
                         key={day.key}
                         title={`${formatPeakDay(day.key)} · ${formatNumber(day.chars)} ${t('home.charUnit')}`}
-                        className={`h-[11px] w-[11px] rounded-[3px] ${heatClass(day.chars, max)}`}
+                        className={`h-[10px] w-[10px] rounded-[2.5px] ${heatClass(day.chars, max)}`}
                       />
                     ),
                   )}

@@ -228,7 +228,7 @@ export default function HomePage() {
   const effectivePtt = pttKey || (isMac ? 'Alt' : 'Control+Shift+Space')
 
   return (
-    <div className="mx-auto max-w-[980px] px-5 py-8 lg:px-8">
+    <div className="mx-auto min-w-0 max-w-[980px] px-5 py-7 lg:px-6">
       {/* 页头 */}
       <header className="vk-rise">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">

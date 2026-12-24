@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [0.24.5](https://github.com/DaweiTian/zhiruo/compare/v0.24.1...v0.24.5) (2026-12-24)
+
+独立四类历史记录、主页 AI 工具箱与 Hub 用量统计、窗口溢出修复及五轮全量代码审查加固。
+
+### Features
+
+- **history:** 侧栏新增「历史记录」分组与翻译历史（`/history/translate`）、润色历史（`/history/polish`）、解释说明历史（`/history/explain`）独立页面，与语音识别历史隔离管理，并统一支持历史保留时长配置（`history.retentionDays`：7/14/30/90/180/365 天、永久保留或 1–3650 天自定义，修改立即生效并实时刷新）
+- **stats:** 新增 AI 工具箱与快捷 Hub 独立累计统计（`voice-key-stats.json` v4），涵盖翻译/润色/解释说明调用次数、Hub 调用与 Token 消耗、兼容多种网关的精确 `usage` 解析与本地估算兜底、20 枚独立图标成就徽章、双维度活跃日历与活跃时段热力图、以及工具次数 / Token 消耗 / 识别字数三视图趋势图
+- **hub:** 点击 Hub 动作立即收起圆环并交由独立结果浮窗展示，稳定支持真实 HWND 剪贴板复制与还焦插入
+
+### Bug Fixes
+
+- **ui:** 修复展开侧栏时主页右侧圆角内容区溢出窗口右缘的问题，适配 53 周活跃日历宽度；优化结果浮窗紧凑胶囊主题色、亮暗主题按钮与热力图文字对比度、图表 Tooltip 零值显示、活跃日历相邻月标签防重叠与历史详情排版
+- **core:** 五轮代码审查修复——`stats.rs` v3→v4 升级完整保留老用户 `hourly` 小时桶并消除锁嵌套与无谓读盘；配置/历史/统计/剪贴板改原子写并损坏自动备份 `.bak`；`result_popup` 后台新任务不污染旧结果元数据且支持单独取消后台任务；修复结果浮窗关闭态 `jobId=0` 被误拒、Hub 重开状态残留与防重入锁、LLM 非 JSON 错误体丢状态码及数组 `content` 解析；修复历史页搜索与详情脱节、缺失时长旧记录虚假显示 `1s`、59.6s 显示为 `60 秒`、非法日期键污染连续天数等问题
+
 ## [0.24.1](https://github.com/DaweiTian/zhiruo/compare/v0.24.0...v0.24.1) (2026-12-21)
 
 剪贴板快速插入面板条目点击与尾部动作按钮显隐修复。

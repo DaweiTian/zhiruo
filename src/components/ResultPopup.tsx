@@ -173,9 +173,9 @@ export function ResultPopup() {
       if (!shouldAcceptResultState(prev, next)) return prev
       return next
     })
-    if (next.jobId >= latestJobRef.current) {
+    if (next.jobId >= latestJobRef.current || next.phase === 'hidden') {
       const changedJob = next.jobId !== latestJobRef.current
-      latestJobRef.current = next.jobId
+      latestJobRef.current = next.phase === 'hidden' ? 0 : next.jobId
       if (changedJob || next.phase === 'hidden' || next.phase === 'processing') {
         copyingRef.current = false
         insertingRef.current = false
@@ -197,20 +197,24 @@ export function ResultPopup() {
 
   useEffect(() => {
     document.documentElement.classList.add('overlay-html')
+    let disposed = false
     // 抑制 WebView2 默认右键菜单，但**绝不绑定 blur / 点外关闭**！
     const preventContextMenu = (event: Event) => event.preventDefault()
     window.addEventListener('contextmenu', preventContextMenu)
 
     // 先订阅事件，再拉一份初始快照，避免首包事件早于监听器到达的竞态。
     const unsub = window.electronAPI.onResultUpdate((payload) => {
-      applyPayload(payload)
+      if (!disposed) applyPayload(payload)
     })
     void window.electronAPI
       .getResultState()
-      .then((snapshot) => applyPayload(snapshot))
+      .then((snapshot) => {
+        if (!disposed) applyPayload(snapshot)
+      })
       .catch(() => {})
 
     return () => {
+      disposed = true
       unsub()
       window.removeEventListener('contextmenu', preventContextMenu)
       window.clearTimeout(copiedTimerRef.current)
@@ -219,17 +223,19 @@ export function ResultPopup() {
     }
   }, [applyPayload])
 
-  const closePopup = useCallback(
-    (jobId?: number) => {
-      const targetJob = jobId ?? state.jobId
-      setState(INITIAL_RESULT_STATE)
-      latestJobRef.current = 0
-      void window.electronAPI
-        .closeResultPopup(targetJob > 0 ? targetJob : undefined)
-        .catch(() => {})
-    },
-    [state.jobId],
-  )
+  const closePopup = useCallback((jobId?: number) => {
+    const targetJob = jobId ?? 0
+    setState(INITIAL_RESULT_STATE)
+    latestJobRef.current = 0
+    copyingRef.current = false
+    insertingRef.current = false
+    setInserting(false)
+    setCopied(false)
+    setFeedback(null)
+    window.clearTimeout(copiedTimerRef.current)
+    window.clearTimeout(feedbackTimerRef.current)
+    void window.electronAPI.closeResultPopup(targetJob > 0 ? targetJob : undefined).catch(() => {})
+  }, [])
 
   // 仅当结果浮窗自身持有键盘焦点时，按 Esc 关闭；在其他应用中按 Esc 绝不影响本窗。
   useEffect(() => {
@@ -237,18 +243,37 @@ export function ResultPopup() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && document.hasFocus()) {
         event.preventDefault()
-        closePopup(state.jobId)
+        closePopup()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [state.phase, state.jobId, closePopup])
+  }, [state.phase, closePopup])
 
   const cancelJob = (event: ReactMouseEvent) => {
     event.stopPropagation()
-    const targetJob = state.jobId
+    const targetJob = state.processingJobId || state.jobId
     setState(INITIAL_RESULT_STATE)
     latestJobRef.current = 0
+    copyingRef.current = false
+    insertingRef.current = false
+    setInserting(false)
+    setCopied(false)
+    setFeedback(null)
+    window.clearTimeout(copiedTimerRef.current)
+    window.clearTimeout(feedbackTimerRef.current)
+    void window.electronAPI.cancelResultJob(targetJob).catch(() => {})
+  }
+
+  const cancelBackgroundJob = (event: ReactMouseEvent) => {
+    event.stopPropagation()
+    const targetJob = state.processingJobId
+    if (!targetJob) return
+    setState((prev) => ({
+      ...prev,
+      processingInBackground: false,
+      processingJobId: 0,
+    }))
     void window.electronAPI.cancelResultJob(targetJob).catch(() => {})
   }
 
@@ -320,7 +345,12 @@ export function ResultPopup() {
       }
     } catch (err) {
       if (latestJobRef.current !== targetJob) return
-      const message = typeof err === 'string' && err.trim() ? err.trim() : t('hub.insertFailed')
+      const message =
+        typeof err === 'string' && err.trim()
+          ? err.trim()
+          : err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : t('hub.insertFailed')
       showFeedback({ kind: 'error', text: message }, 5000)
     } finally {
       insertingRef.current = false
@@ -363,21 +393,22 @@ export function ResultPopup() {
   }
 
   // 紧凑处理中胶囊形态（232×52，落在工作区右下角，不遮挡主内容、不抢焦点、可取消）。
+  // 跟随当前主题语义色（bg-popover / text-popover-foreground），展开为完整卡片时视觉无缝衔接。
   if (state.phase === 'processing') {
     return (
       <div className="fixed inset-0 flex items-center justify-center overflow-hidden">
-        <div className="result-pill-enter flex h-[44px] w-full items-center gap-2.5 rounded-full bg-neutral-950/92 px-3.5 text-neutral-100 shadow-xl ring-1 ring-white/[0.08]">
-          <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5">
+        <div className="result-pill-enter flex h-[44px] w-full items-center gap-2.5 rounded-full bg-popover/96 px-3.5 text-popover-foreground shadow-xl ring-1 ring-border backdrop-blur-md">
+          <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-primary/10">
             <span className="absolute inset-[2px] animate-spin rounded-full border-2 border-l-transparent border-r-transparent border-t-primary border-b-primary/25 [animation-duration:1.1s]" />
             <ActionIcon action={state.action} className="h-3 w-3 text-primary" />
           </span>
-          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-neutral-100">
+          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-foreground">
             {actionProcessingText}
           </span>
           <button
             type="button"
             onClick={cancelJob}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-white/10 hover:text-neutral-100"
+            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
             title={t('hub.cancel')}
             aria-label={t('hub.cancel')}
           >
@@ -426,9 +457,20 @@ export function ResultPopup() {
               </span>
             )}
             {state.processingInBackground && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted py-0.5 pl-2 pr-1 text-[10px] text-muted-foreground">
                 <span className="h-2.5 w-2.5 animate-spin rounded-full border border-t-primary border-r-transparent border-b-primary/30 border-l-transparent" />
-                {actionProcessingText}
+                <span className="truncate">{actionProcessingText}</span>
+                {state.processingJobId > 0 && (
+                  <button
+                    type="button"
+                    onClick={cancelBackgroundJob}
+                    className="ml-0.5 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive"
+                    title={t('result.cancelBackground')}
+                    aria-label={t('result.cancelBackground')}
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
               </span>
             )}
           </div>
@@ -436,7 +478,7 @@ export function ResultPopup() {
             type="button"
             onClick={(event) => {
               event.stopPropagation()
-              closePopup(state.jobId)
+              closePopup()
             }}
             className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
             title={t('hub.close')}
@@ -553,7 +595,7 @@ export function ResultPopup() {
               disabled={inserting}
               onClick={(event) => {
                 event.stopPropagation()
-                closePopup(state.jobId)
+                closePopup()
               }}
               className="cursor-pointer rounded-lg px-2.5 py-1 text-[11.5px] font-medium text-foreground/80 ring-1 ring-border transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
             >
@@ -580,7 +622,7 @@ export function ResultPopup() {
                 className={cn(
                   'inline-flex cursor-pointer items-center gap-1 rounded-lg px-3 py-1 text-[11.5px] font-medium transition-colors disabled:opacity-60',
                   copied
-                    ? 'bg-success text-white'
+                    ? 'bg-success text-success-foreground'
                     : 'bg-primary text-primary-foreground hover:opacity-90',
                 )}
               >

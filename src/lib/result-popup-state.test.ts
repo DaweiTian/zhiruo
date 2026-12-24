@@ -10,6 +10,7 @@ describe('result-popup-state', () => {
     const ready = readResultPayload({
       phase: 'ready',
       jobId: 4,
+      processingJobId: 0,
       action: 'translate',
       targetLanguage: '中文',
       original: 'Hello world',
@@ -20,6 +21,7 @@ describe('result-popup-state', () => {
     expect(ready).toEqual({
       phase: 'ready',
       jobId: 4,
+      processingJobId: 0,
       action: 'translate',
       targetLanguage: '中文',
       original: 'Hello world',
@@ -73,9 +75,28 @@ describe('result-popup-state', () => {
     expect(shouldAcceptResultState(current, newer)).toBe(true)
   })
 
-  it('accepts hidden -> ready transition for the same jobId', () => {
+  it('accepts hidden -> ready transition for the same jobId and always accepts hidden close', () => {
     const prev = { ...INITIAL_RESULT_STATE, phase: 'hidden' as const, jobId: 0 }
     const next = { ...INITIAL_RESULT_STATE, phase: 'ready' as const, jobId: 0, content: 'ok' }
     expect(shouldAcceptResultState(prev, next)).toBe(true)
+
+    const active = { ...INITIAL_RESULT_STATE, phase: 'ready' as const, jobId: 5, content: '译文' }
+    const closed = { ...INITIAL_RESULT_STATE, phase: 'hidden' as const, jobId: 0 }
+    expect(shouldAcceptResultState(active, closed)).toBe(true)
+  })
+
+  it('preserves processingJobId when a new background job runs over an existing result', () => {
+    const bg = readResultPayload({
+      phase: 'ready',
+      jobId: 2,
+      processingJobId: 3,
+      action: 'explain',
+      content: '已有解释',
+      canInsert: false,
+      processingInBackground: true,
+    })
+    expect(bg.jobId).toBe(2)
+    expect(bg.processingJobId).toBe(3)
+    expect(bg.processingInBackground).toBe(true)
   })
 })

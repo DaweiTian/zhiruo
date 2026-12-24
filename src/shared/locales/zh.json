@@ -80,6 +80,7 @@
       "todayToolCalls": "今日工具调用",
       "todayToolBreakdown": "译 {{translate}} · 润 {{polish}} · 解 {{explain}}",
       "todayTokens": "今日 Token",
+      "todayHubTokensSub": "Hub {{tokens}} tokens",
       "activeDays": "活跃天数",
       "activeDaysHint": "坚持用语音记录",
       "peakDay": "峰值日",
@@ -181,7 +182,7 @@
       "hub-all-rounderHint": "译 / 润 / 解各用 1 次",
       "action-pro": "效率达人",
       "action-proHint": "工具箱累计 30 次",
-      "token-10k": "Hub 万词引擎",
+      "token-10k": "Hub 万 Token",
       "token-10kHint": "Hub 消耗 10k tokens"
     },
     "range": {
@@ -690,7 +691,18 @@
       "emptyDescNone": "通过快捷 Hub 使用解释说明后，原文与解释内容会自动保存在这里。",
       "clearConfirmTitle": "清空解释说明历史",
       "clearConfirm": "确定要清空所有解释说明历史记录吗？语音识别、翻译与润色历史不受影响，此操作不可撤销。"
-    }
+    },
+    "source": {
+      "hub": "快捷 Hub",
+      "hotkey": "快捷键",
+      "dictation": "语音听写"
+    },
+    "tokens": {
+      "total": "Token 消耗",
+      "prompt": "输入",
+      "completion": "输出"
+    },
+    "tokenEstimatedHint": "含本地估算（接口未返回精确用量）"
   },
   "hud": {
     "finish": "完成",
@@ -754,7 +766,8 @@
     "dragHint": "拖动可移动位置 · 失焦不会关闭",
     "errorTitle": "处理失败",
     "errorFallback": "请求失败，请稍后重试。",
-    "retryCopyHint": "可直接选中正文手动复制，或重试复制按钮。"
+    "retryCopyHint": "可直接选中正文手动复制，或重试复制按钮。",
+    "cancelBackground": "取消后台任务（保留当前结果）"
   },
   "picker": {
     "snippets": "常用词",

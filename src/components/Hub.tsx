@@ -83,6 +83,7 @@ export function Hub() {
     notice: true,
   })
   const latestGenRef = useRef(0)
+  const runningRef = useRef(false)
   /** 翻译目标语言选择器（本窗本地态）：点「翻译」扇区先选语言，再执行并立即关 Hub。 */
   const [pickingLanguage, setPickingLanguage] = useState(false)
   /** 设置里的当前目标语言：选择器里高亮，方便一眼找到默认项。 */
@@ -91,18 +92,39 @@ export function Hub() {
   useEffect(() => {
     // 透明窗体：撤掉 body 主题底色，只剩扇区 / 浮动信息（同 HUD 的 overlay-html）。
     document.documentElement.classList.add('overlay-html')
+    let disposed = false
     // WebView2 默认右键菜单是块黑底矩形面板——抑制掉；右键 = 收起（toggle 手势）。
     const preventContextMenu = (event: Event) => event.preventDefault()
     window.addEventListener('contextmenu', preventContextMenu)
     const unsub = window.electronAPI.onHubUpdate((payload) => {
+      if (disposed) return
       const next = readPayload(payload)
       const nextGen = next.gen
       if (nextGen > 0 && nextGen < latestGenRef.current) return
+      const isNewGen = nextGen > 0 && nextGen !== latestGenRef.current
       if (nextGen > latestGenRef.current) latestGenRef.current = nextGen
       setState(next)
-      if (next.status !== 'ready') setPickingLanguage(false)
+      if (isNewGen) {
+        runningRef.current = false
+        setPickingLanguage(false)
+      }
+      if (next.status !== 'ready') {
+        setPickingLanguage(false)
+      } else if (isNewGen) {
+        // 预拉取默认翻译语言，点开语言选择器瞬间即高亮默认项。
+        const genAtRequest = nextGen
+        void window.electronAPI
+          .getConfig()
+          .then((config) => {
+            if (!disposed && latestGenRef.current === genAtRequest) {
+              setDefaultLanguage(config.translation?.targetLanguage ?? '')
+            }
+          })
+          .catch(() => {})
+      }
     })
     return () => {
+      disposed = true
       unsub()
       window.removeEventListener('contextmenu', preventContextMenu)
       document.documentElement.classList.remove('overlay-html')
@@ -131,24 +153,27 @@ export function Hub() {
 
   const runAction = (event: ReactMouseEvent, action: HubAction) => {
     event.stopPropagation()
-    if (!interactive) return
+    if (!interactive || runningRef.current) return
     if (action === 'translate') {
       // 翻译先选目标语言（不再固定用设置里的默认语言）。
       setPickingLanguage(true)
-      void window.electronAPI
-        .getConfig()
-        .then((config) => setDefaultLanguage(config.translation?.targetLanguage ?? ''))
-        .catch(() => setDefaultLanguage(''))
       return
     }
     // 润色 / 解释：立即触发后台执行，Rust 同步关闭本 Hub 圆环并由独立结果浮窗承接结果。
-    void window.electronAPI.runSelectionHubAction(action).catch(() => {})
+    runningRef.current = true
+    void window.electronAPI.runSelectionHubAction(action).catch(() => {
+      runningRef.current = false
+    })
   }
 
   const runTranslate = (event: ReactMouseEvent, targetLanguage: string) => {
     event.stopPropagation()
+    if (runningRef.current) return
+    runningRef.current = true
     setPickingLanguage(false)
-    void window.electronAPI.runSelectionHubAction('translate', targetLanguage).catch(() => {})
+    void window.electronAPI.runSelectionHubAction('translate', targetLanguage).catch(() => {
+      runningRef.current = false
+    })
   }
 
   const statusText = (() => {
@@ -289,7 +314,7 @@ export function Hub() {
                 )}
                 onClick={(event) => runTranslate(event, lang.value)}
               >
-                {lang.label}
+                {t(`settings.translation.languages.${lang.value}`)}
               </button>
             ))}
           </div>

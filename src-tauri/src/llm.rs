@@ -39,10 +39,11 @@ struct ChatResponse {
 
 #[derive(Debug, Default, Deserialize)]
 struct ChatUsagePayload {
-    #[serde(default)]
+    #[serde(default, alias = "input_tokens")]
     prompt_tokens: Option<u64>,
-    #[serde(default)]
+    #[serde(default, alias = "output_tokens")]
     completion_tokens: Option<u64>,
+    #[serde(default)]
     total_tokens: Option<u64>,
 }
 
@@ -206,6 +207,28 @@ pub(crate) fn estimate_tokens(text: &str) -> u64 {
     cjk + other_non_ws.div_ceil(4)
 }
 
+fn extract_message_content(value: Value) -> String {
+    match value {
+        Value::String(s) => s,
+        Value::Array(parts) => {
+            let mut out = String::new();
+            for part in parts {
+                match part {
+                    Value::String(s) => out.push_str(&s),
+                    Value::Object(map) => {
+                        if let Some(text) = map.get("text").and_then(|v| v.as_str()) {
+                            out.push_str(text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out
+        }
+        other => other.to_string(),
+    }
+}
+
 fn resolve_usage(
     payload: Option<ChatUsagePayload>,
     system: &str,
@@ -215,7 +238,7 @@ fn resolve_usage(
     if let Some(u) = payload {
         let prompt = u.prompt_tokens.unwrap_or(0);
         let completion = u.completion_tokens.unwrap_or(0);
-        let total = u.total_tokens.unwrap_or(prompt + completion);
+        let total = u.total_tokens.unwrap_or_else(|| prompt.saturating_add(completion));
         if prompt > 0 || completion > 0 || total > 0 {
             let prompt_tokens = if prompt > 0 {
                 prompt
@@ -227,7 +250,7 @@ fn resolve_usage(
             } else {
                 total.saturating_sub(prompt_tokens)
             };
-            let total_tokens = total.max(prompt_tokens + completion_tokens);
+            let total_tokens = total.max(prompt_tokens.saturating_add(completion_tokens));
             return LlmUsage {
                 prompt_tokens,
                 completion_tokens,
@@ -236,12 +259,12 @@ fn resolve_usage(
             };
         }
     }
-    let prompt_tokens = estimate_tokens(system) + estimate_tokens(user);
+    let prompt_tokens = estimate_tokens(system).saturating_add(estimate_tokens(user));
     let completion_tokens = estimate_tokens(output);
     LlmUsage {
         prompt_tokens,
         completion_tokens,
-        total_tokens: prompt_tokens + completion_tokens,
+        total_tokens: prompt_tokens.saturating_add(completion_tokens),
         estimated: true,
     }
 }
@@ -282,27 +305,32 @@ async fn chat_completion_with_usage(
         .map_err(|e| format!("LLM request failed: {e}"))?;
 
     let status = response.status();
-    let body: ChatResponse = response.json().await.map_err(|e| e.to_string())?;
+    let raw_body = response
+        .text()
+        .await
+        .map_err(|e| format!("LLM response read failed: {e}"))?;
 
     if !status.is_success() {
-        let message = body
-            .error
+        let message = serde_json::from_str::<ChatResponse>(&raw_body)
+            .ok()
+            .and_then(|b| b.error)
             .and_then(|e| e.message)
+            .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| format!("LLM returned HTTP {status}"));
         return Err(message);
     }
+
+    let body: ChatResponse = serde_json::from_str(&raw_body)
+        .map_err(|e| format!("Invalid LLM JSON response: {e}"))?;
 
     let raw_content = body
         .choices
         .and_then(|c| c.into_iter().next())
         .and_then(|c| c.message)
         .and_then(|m| m.content)
-        .map(|c| match c {
-            Value::String(s) => s,
-            other => other.to_string(),
-        })
+        .map(extract_message_content)
         .unwrap_or_default();
-    let output = strip_think(raw_content.trim());
+    let output = strip_think(&raw_content);
     let usage = resolve_usage(body.usage, system, user, &output);
 
     Ok((output, usage))
@@ -319,17 +347,20 @@ async fn chat_completion(
 }
 
 fn strip_think(content: &str) -> String {
-    let trimmed = content.trim();
-    if let Some(rest) = trimmed.strip_prefix("<think>") {
-        return match rest.find("</think>") {
-            Some(end) => rest[end + "</think>".len()..].trim().to_string(),
-            // Unterminated think block (e.g. max_tokens cut the output short):
-            // there is no usable answer, and callers keep the raw text on an
-            // empty result instead of injecting think garbage.
-            None => String::new(),
-        };
+    let mut current = content.trim();
+    loop {
+        if let Some(rest) = current.strip_prefix("<think>") {
+            match rest.find("</think>") {
+                Some(end) => current = rest[end + "</think>".len()..].trim(),
+                // Unterminated think block (e.g. max_tokens cut the output short):
+                // there is no usable answer, and callers keep the raw text on an
+                // empty result instead of injecting think garbage.
+                None => return String::new(),
+            }
+        } else {
+            return current.to_string();
+        }
     }
-    trimmed.to_string()
 }
 
 /// 一次精炼调用的 system prompt：基础护栏 + 本次的用户词表 + 口水词规则 +
@@ -516,5 +547,42 @@ mod tests {
             estimated.total_tokens,
             estimated.prompt_tokens + estimated.completion_tokens
         );
+
+        // Anthropic-style input_tokens / output_tokens aliases work too.
+        let aliased_payload: ChatUsagePayload =
+            serde_json::from_str(r#"{"input_tokens": 90, "output_tokens": 30}"#)
+                .expect("parse usage alias");
+        let aliased = resolve_usage(Some(aliased_payload), "sys", "usr", "out");
+        assert_eq!(
+            aliased,
+            LlmUsage {
+                prompt_tokens: 90,
+                completion_tokens: 30,
+                total_tokens: 120,
+                estimated: false,
+            }
+        );
+    }
+
+    #[test]
+    fn extract_message_content_handles_string_and_text_parts_array() {
+        assert_eq!(extract_message_content(json!("hello")), "hello");
+        assert_eq!(
+            extract_message_content(json!([
+                {"type": "text", "text": "第一段"},
+                {"type": "text", "text": "第二段"}
+            ])),
+            "第一段第二段"
+        );
+    }
+
+    #[test]
+    fn strip_think_handles_multiple_blocks_and_unterminated() {
+        assert_eq!(
+            strip_think("<think>step 1</think>\n<think>step 2</think>\n最终答案"),
+            "最终答案"
+        );
+        assert_eq!(strip_think("<think>cut off mid thought"), "");
+        assert_eq!(strip_think("  plain text  "), "plain text");
     }
 }

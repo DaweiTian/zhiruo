@@ -264,19 +264,10 @@ pub async fn open_hub<R: Runtime>(
             return;
         }
     };
-    // 绝不把 hub / picker / result 自身记为 prev_foreground；打开 hub 绝不动结果浮窗。
-    let exclude_fg = |label: &str| {
-        app.get_webview_window(label)
-            .and_then(|w| w.hwnd().ok())
-            .map(|h| h.0 as isize)
-            .unwrap_or(0)
-    };
-    let hub_hwnd = exclude_fg(HUB_WINDOW_LABEL);
-    let picker_hwnd = exclude_fg(crate::windowing::PICKER_WINDOW_LABEL);
-    let result_hwnd = exclude_fg(crate::windowing::RESULT_WINDOW_LABEL);
-    if initial_fg != 0
-        && (initial_fg == hub_hwnd || initial_fg == picker_hwnd || initial_fg == result_hwnd)
-    {
+    // 绝不把 hub / picker / result / main / overlay / session 自身记为 prev_foreground；
+    // 打开 hub 绝不动结果浮窗。
+    let is_own_fg = is_own_window(app, initial_fg);
+    if initial_fg != 0 && is_own_fg {
         let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
         if session.open_gen == gen && session.prev_foreground == initial_fg {
             session.prev_foreground = 0;
@@ -458,6 +449,26 @@ fn start_notice<R: Runtime>(app: &AppHandle<R>, status: &str, extra: Value, dwel
     });
 }
 
+fn is_own_window<R: Runtime>(app: &AppHandle<R>, hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    [
+        crate::windowing::MAIN_WINDOW_LABEL,
+        crate::windowing::OVERLAY_WINDOW_LABEL,
+        crate::windowing::SESSION_WINDOW_LABEL,
+        crate::windowing::HUB_WINDOW_LABEL,
+        crate::windowing::RESULT_WINDOW_LABEL,
+        crate::windowing::PICKER_WINDOW_LABEL,
+    ]
+    .iter()
+    .any(|label| {
+        app.get_webview_window(label)
+            .map(|w| crate::windowing::window_hwnd(&w) == hwnd)
+            .unwrap_or(false)
+    })
+}
+
 /// 动作点击入口（翻译 / 润色改写 / 解释说明）：
 /// 1. 前置校验（动作合法性、选区存在、翻译开关与 LLM 配置完整）；
 ///    校验失败时留在 Hub 原位展示错误提示（不误关、不假装执行）。
@@ -471,16 +482,16 @@ pub fn run_hub_action<R: Runtime>(
     app: &AppHandle<R>,
     action_raw: &str,
     target_language: Option<String>,
-) {
+) -> Result<(), String> {
     let gen = current_generation();
     if gen == 0 {
-        return;
+        return Ok(());
     }
     let action = match SelectionAction::parse(action_raw) {
         Ok(action) => action,
         Err(message) => {
             hub_status(app, "error", json!({ "message": message }));
-            return;
+            return Err(message);
         }
     };
 
@@ -491,12 +502,9 @@ pub fn run_hub_action<R: Runtime>(
         .map(|lang| lang.chars().take(40).collect::<String>());
 
     let Some(_busy) = BusyGuard::acquire() else {
-        hub_status(
-            app,
-            "error",
-            json!({ "message": "有其他选区任务正在进行，请稍后再试。" }),
-        );
-        return;
+        let message = "有其他选区任务正在进行，请稍后再试。".to_string();
+        hub_status(app, "error", json!({ "message": message }));
+        return Err(message);
     };
 
     let original = lock_hub_selection().clone();
@@ -504,7 +512,7 @@ pub fn run_hub_action<R: Runtime>(
         // 选区在动作点击前已漂移 / 消失：与捕获空选区同款处理——不摆着一张
         // 只读圆环，回滚后只留轻提醒，自动收窗。
         if current_generation() != gen {
-            return;
+            return Ok(());
         }
         rollback_open(gen);
         start_notice(
@@ -513,7 +521,7 @@ pub fn run_hub_action<R: Runtime>(
             json!({ "message": "未检测到选区：请先选中文字再试。" }),
             NOTICE_EMPTY_MS,
         );
-        return;
+        return Ok(());
     };
 
     let config = app
@@ -522,7 +530,7 @@ pub fn run_hub_action<R: Runtime>(
         .unwrap_or_default();
     if let Err(message) = translate::gate_action(&config, action) {
         hub_status(app, "error", json!({ "message": message }));
-        return;
+        return Err(message);
     }
 
     // 在关闭 Hub 之前快照原目标前台窗口与锚点，供结果浮窗落位与后续「插入 / 替换」还焦使用。
@@ -548,6 +556,7 @@ pub fn run_hub_action<R: Runtime>(
         prev_foreground,
         anchor,
     );
+    Ok(())
 }
 
 /// 收起 hub：隐藏窗口、清掉暂存选区。幂等，任意路径可调。

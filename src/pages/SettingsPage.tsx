@@ -3317,6 +3317,7 @@ export default function SettingsPage() {
                           max={MAX_HISTORY_RETENTION_DAYS}
                           step={1}
                           inputMode="numeric"
+                          disabled={isConfigLoading}
                           className="no-drag h-8 w-24 text-right tabular-nums"
                           value={customRetentionDraft}
                           onChange={(event) => {
@@ -3341,6 +3342,27 @@ export default function SettingsPage() {
                               ...prev,
                               history: { retentionDays: parsed },
                             }))
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                              event.currentTarget.blur()
+                            }
+                          }}
+                          onBlur={() => {
+                            const trimmed = customRetentionDraft.trim()
+                            const parsed = /^\d+$/.test(trimmed)
+                              ? Number.parseInt(trimmed, 10)
+                              : NaN
+                            if (
+                              !Number.isFinite(parsed) ||
+                              parsed < 1 ||
+                              parsed > MAX_HISTORY_RETENTION_DAYS
+                            ) {
+                              const fallback =
+                                retentionDays > 0 ? retentionDays : DEFAULT_HISTORY_RETENTION_DAYS
+                              setCustomRetentionDraft(String(fallback))
+                              setCustomRetentionError(false)
+                            }
                           }}
                         />
                         <span className="text-xs text-muted-foreground">

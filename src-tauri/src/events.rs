@@ -135,13 +135,25 @@ pub(crate) fn config_updated<R: Runtime, S: Serialize>(app: &AppHandle<R>, paylo
     );
 }
 
-/// AI 动作历史更新通知（翻译 / 润色 / 解释说明写入新记录后通知主窗对应历史页实时刷新）。
+/// 语音历史变更通知（设置修改保留天数触发裁剪后通知主窗实时刷新语音识别历史页）。
+pub(crate) fn history_updated<R: Runtime>(app: &AppHandle<R>) {
+    let _ = app.emit_to(MAIN_WINDOW_LABEL, "history-updated", &());
+}
+
+/// AI 动作历史更新通知（翻译 / 润色 / 解释说明写入新记录或按保留天数裁剪后通知主窗对应历史页实时刷新）。
 pub(crate) fn action_history_updated<R: Runtime>(app: &AppHandle<R>, kind: &str) {
     let _ = app.emit_to(
         MAIN_WINDOW_LABEL,
         "action-history-updated",
         serde_json::json!({ "kind": kind }),
     );
+}
+
+/// 全部 AI 动作历史均可能受影响（如修改统一保留天数触发全局裁剪）。
+pub(crate) fn all_action_histories_updated<R: Runtime>(app: &AppHandle<R>) {
+    for kind in ["translate", "polish", "explain"] {
+        action_history_updated(app, kind);
+    }
 }
 
 /// 统计存储更新通知（语音听写或 AI 工具动作写入后通知主窗首页实时刷新统计与趋势图）。

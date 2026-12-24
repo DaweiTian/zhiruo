@@ -115,6 +115,10 @@ struct ActionHistoryStore {
     items: Vec<ActionHistoryItem>,
 }
 
+/// 语音识别历史最大条数上限（在「永久保留」模式下防止单文件无限膨胀）。
+const MAX_VOICE_HISTORY_ITEMS: usize = 10_000;
+/// 单条语音历史最大字符数（防异常载荷撑大磁盘 JSON）。
+const MAX_VOICE_FIELD_CHARS: usize = 64 * 1024;
 /// 单类 AI 动作历史的最大条数上限（在「永久保留」模式下防止单文件无限膨胀）。
 const MAX_ACTION_ITEMS_PER_KIND: usize = 2000;
 /// 单条动作历史的单字段最大字符数（防极端负载撑大磁盘 JSON）。
@@ -160,19 +164,37 @@ fn new_item_id(now: u64) -> String {
 
 fn load_voice_from(path: &Path) -> HistoryStore {
     match fs::read_to_string(path) {
-        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+        Ok(raw) => match serde_json::from_str(&raw) {
+            Ok(store) => store,
+            Err(e) => {
+                log::warn!("history: store corrupted ({e}); keeping .bak and starting empty");
+                let _ = fs::write(path.with_extension("json.bak"), &raw);
+                HistoryStore::default()
+            }
+        },
         Err(_) => HistoryStore::default(),
     }
 }
 
-fn save_voice_to(path: &Path, store: &HistoryStore) -> Result<(), String> {
+fn atomic_write_history(path: &Path, json: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+    if let Err(first_err) = fs::rename(&tmp, path) {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        if let Err(second_err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{second_err} (first attempt: {first_err})"));
+        }
+    }
+    Ok(())
+}
+
+fn save_voice_to(path: &Path, store: &HistoryStore) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    atomic_write_history(path, &json)
 }
 
 fn load_action_from(path: &Path) -> ActionHistoryStore {
@@ -190,13 +212,8 @@ fn load_action_from(path: &Path) -> ActionHistoryStore {
 }
 
 fn save_action_to(path: &Path, store: &ActionHistoryStore) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
     let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+    atomic_write_history(path, &json)
 }
 
 pub struct HistoryManager;
@@ -247,11 +264,13 @@ impl HistoryManager {
                 log::warn!("history: save after retention prune failed: {e}");
             }
         }
-        store
+        let mut items: Vec<HistoryItem> = store
             .items
             .into_iter()
             .filter(|i| i.source.as_deref() != Some("selection"))
-            .collect()
+            .collect();
+        items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        items
     }
 
     /// Read every stored item WITHOUT the retention prune applied by
@@ -267,6 +286,7 @@ impl HistoryManager {
         let retention_days = current_retention_days();
         let mut store = Self::load();
         let ts = now_ms();
+        let text: String = text.chars().take(MAX_VOICE_FIELD_CHARS).collect();
         let item = HistoryItem {
             id: new_item_id(ts),
             timestamp: ts,
@@ -276,6 +296,10 @@ impl HistoryManager {
         };
         store.items.insert(0, item.clone());
         store.items = Self::prune(store.items, retention_days, ts);
+        if store.items.len() > MAX_VOICE_HISTORY_ITEMS {
+            store.items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+            store.items.truncate(MAX_VOICE_HISTORY_ITEMS);
+        }
         Self::save(&store)?;
         Ok(item)
     }
@@ -386,6 +410,9 @@ impl ActionHistoryManager {
         retention_days: u32,
         now: u64,
     ) -> Result<ActionHistoryItem, String> {
+        if original.trim().is_empty() {
+            return Err("历史记录原文为空，已跳过写入。".into());
+        }
         if result.trim().is_empty() {
             return Err("历史记录结果为空，已跳过写入。".into());
         }
@@ -413,6 +440,8 @@ impl ActionHistoryManager {
             usage,
         };
         store.items.insert(0, item.clone());
+        // 按时间降序稳定排列，保证每类封顶永远保留最新条目而非文件中靠前的旧项。
+        store.items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
 
         // 每类独立封顶，防止永久保留模式下无限增长。
         let mut kind_counts = [0usize; 3];
@@ -493,7 +522,13 @@ impl ActionHistoryManager {
                 log::warn!("action-history: save after retention prune failed: {e}");
             }
         }
-        Ok(store.items.into_iter().filter(|i| i.kind == kind).collect())
+        let mut items: Vec<ActionHistoryItem> = store
+            .items
+            .into_iter()
+            .filter(|i| i.kind == kind)
+            .collect();
+        items.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        Ok(items)
     }
 
     /// 删除指定类别下的单条历史记录（同时校验 `kind` 与 `id`）。
@@ -763,7 +798,17 @@ mod tests {
                 .is_empty()
         );
 
-        // 空结果拒绝写入。
+        // 空原文或空结果拒绝写入。
+        assert!(ActionHistoryManager::add_in(
+            &path,
+            ActionHistoryKind::Explain,
+            "   ".into(),
+            "有效结果".into(),
+            None,
+            90,
+            now,
+        )
+        .is_err());
         assert!(ActionHistoryManager::add_in(
             &path,
             ActionHistoryKind::Explain,
@@ -851,6 +896,51 @@ mod tests {
             vec!["v-new"]
         );
 
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn action_history_sorts_descending_and_backs_up_corrupted_file() {
+        let path = temp_history_file("sort-and-bak");
+        let now = 1_800_000_000_000u64;
+
+        // Out-of-order writes still return newest-first.
+        let older = ActionHistoryManager::add_in(
+            &path,
+            ActionHistoryKind::Translate,
+            "first".into(),
+            "一".into(),
+            None,
+            90,
+            now - 10_000,
+        )
+        .unwrap();
+        let newer = ActionHistoryManager::add_in(
+            &path,
+            ActionHistoryKind::Translate,
+            "second".into(),
+            "二".into(),
+            None,
+            90,
+            now,
+        )
+        .unwrap();
+        let list =
+            ActionHistoryManager::get_by_kind_at(&path, ActionHistoryKind::Translate, 90, now)
+                .unwrap();
+        assert_eq!(
+            list.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            vec![newer.id.as_str(), older.id.as_str()]
+        );
+
+        // Corrupt JSON is backed up to .bak instead of silently discarded.
+        fs::write(&path, "{corrupted").unwrap();
+        let recovered = ActionHistoryManager::load_raw_at(&path);
+        assert!(recovered.is_empty());
+        assert_eq!(
+            fs::read_to_string(path.with_extension("json.bak")).unwrap(),
+            "{corrupted"
+        );
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -65,7 +65,18 @@ export default function ActivityCalendar({
 }: ActivityCalendarProps) {
   const { t, formatNumber, formatTokens, formatPeakDay, formatWeekday, locale } =
     useStatFormatters()
-  const [metric, setMetric] = useState<CalendarMetric>('voice')
+  const [manualMetric, setManualMetric] = useState<CalendarMetric | null>(null)
+  // 若暂无语音听写记录但已有 AI 工具调用，默认展示「工具次数」维度；用户手动切换后以手动选择为准。
+  const hasVoiceActivity = useMemo(
+    () => Object.values(dailyCharacters).some((v) => v > 0),
+    [dailyCharacters],
+  )
+  const hasToolActivity = useMemo(
+    () => Object.values(dailyCombined).some((pt) => pt.actionCalls > 0),
+    [dailyCombined],
+  )
+  const metric: CalendarMetric =
+    manualMetric ?? (!hasVoiceActivity && hasToolActivity ? 'tools' : 'voice')
   // 「今天」随日历日推进：挂载跨午夜后未来格边界会陈旧，回前台/聚焦时重算。
   const [dayTick, setDayTick] = useState(0)
   useEffect(() => {
@@ -90,6 +101,7 @@ export default function ActivityCalendar({
     )
 
     let maxVal = 0
+    let lastMonthCol = -10
     const columns: WeekColumn[] = []
     for (let w = 0; w < WEEK_COLUMNS; w += 1) {
       const weekStart = new Date(
@@ -119,10 +131,32 @@ export default function ActivityCalendar({
         days.push({ key: isFuture ? null : key, value: val, tokens, isFuture })
       }
       let monthLabel = ''
-      if (firstOfMonth) {
+      if (firstOfMonth && w - lastMonthCol >= 3) {
         monthLabel = firstOfMonth.toLocaleDateString(locale, { month: 'short' })
-      } else if (w === 0) {
-        monthLabel = weekStart.toLocaleDateString(locale, { month: 'short' })
+        lastMonthCol = w
+      } else if (w === 0 && !firstOfMonth) {
+        // 若第 0 周下周紧接着就是 1 号，不重复显示第 0 周月名，避免与下月标签相撞。
+        const nextWeekFirst = new Date(
+          firstWeekStart.getFullYear(),
+          firstWeekStart.getMonth(),
+          firstWeekStart.getDate() + 7,
+        )
+        let nextHasFirst = false
+        for (let d = 0; d < 7; d += 1) {
+          const cand = new Date(
+            nextWeekFirst.getFullYear(),
+            nextWeekFirst.getMonth(),
+            nextWeekFirst.getDate() + d,
+          )
+          if (cand.getDate() === 1) {
+            nextHasFirst = true
+            break
+          }
+        }
+        if (!nextHasFirst) {
+          monthLabel = weekStart.toLocaleDateString(locale, { month: 'short' })
+          lastMonthCol = 0
+        }
       }
       columns.push({ id: buildDateKey(weekStart), monthLabel, days })
     }
@@ -139,7 +173,7 @@ export default function ActivityCalendar({
           <div className="inline-flex rounded-lg border bg-secondary/70 p-0.5">
             <button
               type="button"
-              onClick={() => setMetric('voice')}
+              onClick={() => setManualMetric('voice')}
               aria-pressed={metric === 'voice'}
               className={cn(
                 'cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors',
@@ -152,7 +186,7 @@ export default function ActivityCalendar({
             </button>
             <button
               type="button"
-              onClick={() => setMetric('tools')}
+              onClick={() => setManualMetric('tools')}
               aria-pressed={metric === 'tools'}
               className={cn(
                 'cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors',

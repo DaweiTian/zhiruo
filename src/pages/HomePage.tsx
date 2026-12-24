@@ -11,6 +11,7 @@ import ActivityCalendar from '@/components/ActivityCalendar'
 import HourHeatmap from '@/components/HourHeatmap'
 import BadgeGrid from '@/components/BadgeGrid'
 import {
+  buildDateKey,
   computeBadges,
   computeStats,
   type HistoryItem,
@@ -193,13 +194,20 @@ export default function HomePage() {
     let active = true
     // 请求序守卫：并发 reload（转写 / 工具动作事件触发）时旧响应不得覆盖新数据
     let requestSeq = 0
+    let refreshTimer = 0
     const loadData = async (showLoading = true) => {
       const seq = ++requestSeq
       try {
         if (showLoading) setLoading(true)
-        // 并行拉取语音识别历史、累计统计与三类 AI 动作历史（stored 缺失时回退用）
+        // 并行拉取语音识别历史、累计统计与三类 AI 动作历史（各自容错，单接口异常不拖垮其余统计）。
         const [data, stored, ...actionLists] = await Promise.all([
-          window.electronAPI.getHistory(),
+          window.electronAPI.getHistory().catch((error) => {
+            console.error('Failed to load history:', error)
+            if (active && seq === requestSeq) {
+              toast.error(t('history.loadFailed'), { id: 'home-history-load' })
+            }
+            return null
+          }),
           window.electronAPI.getStats().catch((error) => {
             console.error('Failed to load stored stats:', error)
             return null
@@ -211,33 +219,45 @@ export default function HomePage() {
           ),
         ])
         if (active && seq === requestSeq) {
-          setHistoryItems(data)
-          setStoredStats(stored)
+          if (data) setHistoryItems(data)
+          if (stored) setStoredStats(stored)
           setActionHistoryItems(actionLists.flat())
         }
       } catch (error) {
-        console.error('Failed to load history:', error)
+        console.error('Failed to load home data:', error)
         toast.error(t('history.loadFailed'), { id: 'home-history-load' })
       } finally {
         if (active && showLoading && seq === requestSeq) setLoading(false)
       }
     }
-    loadData()
+    const scheduleSilentRefresh = () => {
+      window.clearTimeout(refreshTimer)
+      refreshTimer = window.setTimeout(() => {
+        void loadData(false)
+      }, 100)
+    }
+    void loadData()
     const unsubTranscription = window.electronAPI.onTranscription(() => {
-      loadData(false)
+      scheduleSilentRefresh()
+    })
+    const unsubHistory = window.electronAPI.onHistoryUpdated?.(() => {
+      scheduleSilentRefresh()
     })
     const unsubActionHistory = window.electronAPI.onActionHistoryUpdated?.(() => {
-      loadData(false)
+      scheduleSilentRefresh()
     })
     const unsubStats = window.electronAPI.onStatsUpdated?.(() => {
-      loadData(false)
+      scheduleSilentRefresh()
     })
-    const unsubConfig = window.electronAPI.onConfigUpdated?.(() => {
-      loadData(false)
+    const unsubConfig = window.electronAPI.onConfigUpdated?.((nextConfig) => {
+      setPttKey(nextConfig?.hotkey?.pttKey ?? '')
+      scheduleSilentRefresh()
     })
     return () => {
       active = false
+      window.clearTimeout(refreshTimer)
       unsubTranscription()
+      unsubHistory?.()
       unsubActionHistory?.()
       unsubStats?.()
       unsubConfig?.()
@@ -256,8 +276,7 @@ export default function HomePage() {
   const isMac = window.electronAPI.platform === 'darwin'
   const effectivePtt = pttKey || (isMac ? 'Alt' : 'Control+Shift+Space')
   const hasAnyActions = stats.actions.totalCalls > 0
-  const nowDate = new Date()
-  const todayKey = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`
+  const todayKey = buildDateKey(new Date())
   const todayActionPoint = stats.actions.daily[todayKey]
   const todayDurationLabel =
     stats.todayDuration > 0 ? formatDurationPrecise(stats.todayDuration) : formatDuration(0)
@@ -351,7 +370,9 @@ export default function HomePage() {
                 icon={<Sparkles className="h-3 w-3" />}
                 value={formatTokens(stats.actions.todayTokens)}
                 label={t('home.stats.todayTokens')}
-                sub={`Hub ${formatTokens(stats.actions.todayHubTokens)} tokens`}
+                sub={t('home.stats.todayHubTokensSub', {
+                  tokens: formatTokens(stats.actions.todayHubTokens),
+                })}
               />
               <MiniStat
                 icon={<TrendingUp className="h-3 w-3" />}

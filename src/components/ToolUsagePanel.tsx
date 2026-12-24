@@ -173,7 +173,9 @@ export default function ToolUsagePanel({ actions }: ToolUsagePanelProps) {
                     <span className="tnum font-display text-[19px] font-bold leading-tight text-foreground">
                       {formatTokens(data.totalTokens)}
                     </span>
-                    <span className="text-[10.5px] text-muted-foreground">tk</span>
+                    <span className="text-[10.5px] text-muted-foreground">
+                      {t('home.stats.tokensUnit')}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -188,13 +190,13 @@ export default function ToolUsagePanel({ actions }: ToolUsagePanelProps) {
                     style={{ width: `${sharePercent}%` }}
                   />
                 </div>
-                <div className="flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
-                  <span>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-muted-foreground">
+                  <span className="shrink-0">
                     {t('home.tools.hubShareLabel', {
                       formattedCount: formatNumber(data.hubCalls),
                     })}
                   </span>
-                  <span className="tnum truncate">
+                  <span className="tnum">
                     {t('home.tools.recent7Delta', {
                       calls: formatNumber(data.recentCalls),
                       tokens: formatTokens(data.recentTokens),

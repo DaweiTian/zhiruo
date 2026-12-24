@@ -60,21 +60,18 @@ function buildTrendSeries(
   startOfRange.setHours(0, 0, 0, 0)
 
   const fallbackVoice = new Map<string, { characters: number; calls: number }>()
-  const hasDailyCombined = Object.keys(dailyCombined).length > 0
-  if (!hasDailyCombined) {
-    historyItems.forEach((item) => {
-      if (item.source === 'selection') return
-      if (item.timestamp < startOfRange.getTime() || item.timestamp > endOfToday.getTime()) {
-        return
-      }
-      const key = buildDateKey(new Date(item.timestamp))
-      const existing = fallbackVoice.get(key) ?? { characters: 0, calls: 0 }
-      fallbackVoice.set(key, {
-        characters: existing.characters + countCharacters(item.text),
-        calls: existing.calls + 1,
-      })
+  historyItems.forEach((item) => {
+    if (item.source === 'selection' || !Number.isFinite(item.timestamp)) return
+    if (item.timestamp < startOfRange.getTime() || item.timestamp > endOfToday.getTime()) {
+      return
+    }
+    const key = buildDateKey(new Date(item.timestamp))
+    const existing = fallbackVoice.get(key) ?? { characters: 0, calls: 0 }
+    fallbackVoice.set(key, {
+      characters: existing.characters + countCharacters(item.text),
+      calls: existing.calls + 1,
     })
-  }
+  })
 
   const points: TrendPoint[] = []
   for (let offset = 0; offset < rangeDays; offset += 1) {
@@ -89,6 +86,9 @@ function buildTrendSeries(
     const translateTokens = combined?.translateTokens ?? 0
     const polishTokens = combined?.polishTokens ?? 0
     const explainTokens = combined?.explainTokens ?? 0
+    const voiceFromCombined = combined
+      ? combined.voiceCharacters > 0 || combined.voiceCalls > 0
+      : false
     points.push({
       label: formatLabel(date),
       dateKey: key,
@@ -100,10 +100,8 @@ function buildTrendSeries(
       polishTokens,
       explainTokens,
       totalTokens: translateTokens + polishTokens + explainTokens,
-      voiceCharacters: hasDailyCombined
-        ? (combined?.voiceCharacters ?? 0)
-        : (fallback?.characters ?? 0),
-      voiceCalls: hasDailyCombined ? (combined?.voiceCalls ?? 0) : (fallback?.calls ?? 0),
+      voiceCharacters: voiceFromCombined ? combined.voiceCharacters : (fallback?.characters ?? 0),
+      voiceCalls: voiceFromCombined ? combined.voiceCalls : (fallback?.calls ?? 0),
     })
   }
   return points
@@ -131,9 +129,9 @@ export default function InteractiveCharts({
 }: InteractiveChartsProps) {
   const { t, i18n } = useTranslation()
   const { formatNumber, formatTokens } = useStatFormatters()
-  const [mode, setMode] = React.useState<TrendChartMode>(() =>
-    hasAnyActions ? 'actions' : 'voice',
-  )
+  const [manualMode, setManualMode] = React.useState<TrendChartMode | null>(null)
+  // 默认维度：存在 AI 工具记录时展示「工具次数」，否则展示「识别字数」；用户手动切换后始终尊重手动选择。
+  const mode: TrendChartMode = manualMode ?? (hasAnyActions ? 'actions' : 'voice')
   const [timeRange, setTimeRange] = React.useState<'7d' | '30d' | '90d'>('7d')
   const [hiddenSeries, setHiddenSeries] = React.useState<Record<string, boolean>>({})
 
@@ -307,11 +305,45 @@ export default function InteractiveCharts({
     if (/^\d{4}-\d{2}-\d{2}$/.test(key)) {
       const parsed = new Date(`${key}T00:00:00`)
       if (!Number.isNaN(parsed.getTime())) {
-        return parsed.toLocaleDateString(locale, { month: 'short', day: 'numeric' })
+        return parsed.toLocaleDateString(locale, {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        })
       }
     }
     return key
   }
+
+  const renderStackedBarShape = React.useCallback(
+    (seriesKey: 'translateCalls' | 'polishCalls' | 'explainCalls') => {
+      function StackedBarShape(props: unknown) {
+        const p = props as {
+          x?: number
+          y?: number
+          width?: number
+          height?: number
+          fill?: string
+          payload?: TrendPoint
+        }
+        const { x = 0, y = 0, width = 0, height = 0, fill, payload } = p
+        if (height <= 0 || width <= 0) return <g />
+        const isTop = payload ? topStackPerDay.get(payload.dateKey) === seriesKey : false
+        if (!isTop) {
+          return <rect x={x} y={y} width={width} height={height} fill={fill} />
+        }
+        const r = Math.min(4, width / 2, height)
+        return (
+          <path
+            d={`M${x},${y + height} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + width - r},${y} Q${x + width},${y} ${x + width},${y + r} L${x + width},${y + height} Z`}
+            fill={fill}
+          />
+        )
+      }
+      return StackedBarShape
+    },
+    [topStackPerDay],
+  )
 
   return (
     <Card className="min-w-0 gap-0 overflow-hidden pt-0">
@@ -340,7 +372,7 @@ export default function InteractiveCharts({
                 type="button"
                 aria-pressed={mode === option}
                 onClick={() => {
-                  setMode(option)
+                  setManualMode(option)
                   setHiddenSeries({})
                 }}
                 className={cn(
@@ -389,10 +421,10 @@ export default function InteractiveCharts({
 
       <CardContent className="px-4 pb-5 pt-3 sm:px-6">
         {/* 周期汇总摘要条 */}
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-secondary/45 px-3 py-1.5 text-[11.5px] text-muted-foreground">
-          <span className="tnum truncate">{summaryText}</span>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg bg-secondary/45 px-3 py-1.5 text-[11.5px] text-muted-foreground">
+          <span className="tnum min-w-0 leading-snug">{summaryText}</span>
           {mode !== 'voice' && !isEmpty && (
-            <span className="text-[10.5px] text-muted-foreground/75">
+            <span className="shrink-0 text-[10.5px] text-muted-foreground/75">
               {t('home.chart.days', { count: days })}
             </span>
           )}
@@ -442,7 +474,11 @@ export default function InteractiveCharts({
                 <ChartTooltip
                   cursor={{ opacity: 0.25 }}
                   content={
-                    <ChartTooltipContent labelFormatter={formatTooltipLabel} indicator="dot" />
+                    <ChartTooltipContent
+                      labelKey="dateKey"
+                      labelFormatter={formatTooltipLabel}
+                      indicator="dot"
+                    />
                   }
                 />
                 <ChartLegend
@@ -455,31 +491,7 @@ export default function InteractiveCharts({
                     dataKey="translateCalls"
                     stackId="tools"
                     fill="var(--color-translateCalls)"
-                    shape={(props: unknown) => {
-                      const p = props as {
-                        x?: number
-                        y?: number
-                        width?: number
-                        height?: number
-                        fill?: string
-                        payload?: TrendPoint
-                      }
-                      const { x = 0, y = 0, width = 0, height = 0, fill, payload } = p
-                      if (height <= 0 || width <= 0) return <g />
-                      const isTop = payload
-                        ? topStackPerDay.get(payload.dateKey) === 'translateCalls'
-                        : false
-                      if (!isTop) {
-                        return <rect x={x} y={y} width={width} height={height} fill={fill} />
-                      }
-                      const r = Math.min(4, width / 2, height)
-                      return (
-                        <path
-                          d={`M${x},${y + height} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + width - r},${y} Q${x + width},${y} ${x + width},${y + r} L${x + width},${y + height} Z`}
-                          fill={fill}
-                        />
-                      )
-                    }}
+                    shape={renderStackedBarShape('translateCalls')}
                     maxBarSize={28}
                   />
                 )}
@@ -488,31 +500,7 @@ export default function InteractiveCharts({
                     dataKey="polishCalls"
                     stackId="tools"
                     fill="var(--color-polishCalls)"
-                    shape={(props: unknown) => {
-                      const p = props as {
-                        x?: number
-                        y?: number
-                        width?: number
-                        height?: number
-                        fill?: string
-                        payload?: TrendPoint
-                      }
-                      const { x = 0, y = 0, width = 0, height = 0, fill, payload } = p
-                      if (height <= 0 || width <= 0) return <g />
-                      const isTop = payload
-                        ? topStackPerDay.get(payload.dateKey) === 'polishCalls'
-                        : false
-                      if (!isTop) {
-                        return <rect x={x} y={y} width={width} height={height} fill={fill} />
-                      }
-                      const r = Math.min(4, width / 2, height)
-                      return (
-                        <path
-                          d={`M${x},${y + height} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + width - r},${y} Q${x + width},${y} ${x + width},${y + r} L${x + width},${y + height} Z`}
-                          fill={fill}
-                        />
-                      )
-                    }}
+                    shape={renderStackedBarShape('polishCalls')}
                     maxBarSize={28}
                   />
                 )}
@@ -521,31 +509,7 @@ export default function InteractiveCharts({
                     dataKey="explainCalls"
                     stackId="tools"
                     fill="var(--color-explainCalls)"
-                    shape={(props: unknown) => {
-                      const p = props as {
-                        x?: number
-                        y?: number
-                        width?: number
-                        height?: number
-                        fill?: string
-                        payload?: TrendPoint
-                      }
-                      const { x = 0, y = 0, width = 0, height = 0, fill, payload } = p
-                      if (height <= 0 || width <= 0) return <g />
-                      const isTop = payload
-                        ? topStackPerDay.get(payload.dateKey) === 'explainCalls'
-                        : false
-                      if (!isTop) {
-                        return <rect x={x} y={y} width={width} height={height} fill={fill} />
-                      }
-                      const r = Math.min(4, width / 2, height)
-                      return (
-                        <path
-                          d={`M${x},${y + height} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + width - r},${y} Q${x + width},${y} ${x + width},${y + r} L${x + width},${y + height} Z`}
-                          fill={fill}
-                        />
-                      )
-                    }}
+                    shape={renderStackedBarShape('explainCalls')}
                     maxBarSize={28}
                   />
                 )}
@@ -589,7 +553,11 @@ export default function InteractiveCharts({
                 <ChartTooltip
                   cursor={{ strokeDasharray: '3 3' }}
                   content={
-                    <ChartTooltipContent labelFormatter={formatTooltipLabel} indicator="dot" />
+                    <ChartTooltipContent
+                      labelKey="dateKey"
+                      labelFormatter={formatTooltipLabel}
+                      indicator="dot"
+                    />
                   }
                 />
                 <ChartLegend
@@ -662,7 +630,11 @@ export default function InteractiveCharts({
                 <ChartTooltip
                   cursor={false}
                   content={
-                    <ChartTooltipContent labelFormatter={formatTooltipLabel} indicator="dot" />
+                    <ChartTooltipContent
+                      labelKey="dateKey"
+                      labelFormatter={formatTooltipLabel}
+                      indicator="dot"
+                    />
                   }
                 />
                 <ChartLegend content={<ChartLegendContent />} />

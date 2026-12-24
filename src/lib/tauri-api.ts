@@ -91,6 +91,8 @@ export interface ResultUpdatePayload {
   phase: 'hidden' | 'processing' | 'ready' | 'error'
   /** 独立任务代际（与 Hub 的 `open_gen` 解耦）。 */
   jobId?: number
+  /** 正在后台执行的 LLM 任务代际（可与当前展示的旧结果 `jobId` 不同）。 */
+  processingJobId?: number | null
   /** 当前动作 id：`translate` / `polish` / `explain`。 */
   action?: string
   /** 翻译目标语言（翻译动作时携带，用于标题徽章展示）。 */
@@ -216,6 +218,7 @@ export const tauriApi = {
   clearActionHistory: (kind: ActionHistoryKind) => invoke<void>('clear_action_history', { kind }),
   deleteActionHistoryItem: (kind: ActionHistoryKind, id: string) =>
     invoke<boolean>('delete_action_history_item', { kind, id }),
+  onHistoryUpdated: (cb: () => void): Unsub => listenAsync('history-updated', () => cb()),
   onActionHistoryUpdated: (cb: (payload: { kind?: string }) => void): Unsub =>
     listenAsync('action-history-updated', cb),
   onStatsUpdated: (cb: () => void): Unsub => listenAsync('stats-updated', () => cb()),

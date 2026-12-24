@@ -47,6 +47,8 @@ describe('history-utils', () => {
     expect(normalizeMainRoute('/history/translate')).toBe('/history/translate')
     expect(normalizeMainRoute('/history/polish')).toBe('/history/polish')
     expect(normalizeMainRoute('/history/explain')).toBe('/history/explain')
+    expect(normalizeMainRoute('/history/translate/')).toBe('/history/translate')
+    expect(normalizeMainRoute('/settings?tab=history')).toBe('/settings')
     expect(normalizeMainRoute('/unknown')).toBe('/home')
   })
 

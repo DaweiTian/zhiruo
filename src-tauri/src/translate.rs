@@ -450,6 +450,9 @@ pub(crate) fn record_action_success_later<R: Runtime>(
     target_language: Option<String>,
     usage: llm::LlmUsage,
 ) {
+    if original.trim().is_empty() || result.trim().is_empty() {
+        return;
+    }
     let kind_str = kind.as_str();
     let app_for_event = app.clone();
     tokio::spawn(async move {
@@ -482,6 +485,65 @@ pub(crate) fn record_action_success_later<R: Runtime>(
             }
             Ok(Err(e)) => log::warn!("history: record {kind_str} action failed: {e}"),
             Err(e) => log::warn!("history: record {kind_str} action task failed: {e}"),
+        }
+    });
+}
+
+/// 同步（在 `spawn_blocking` 线程内）按顺序批量记录多条 AI 动作（供单次语音听写同时触发
+/// 润色与翻译时按真实先后串行入史，避免并发 tokio::spawn 导致时间戳与展示顺序倒置）。
+pub(crate) fn record_actions_sequential_later<R: Runtime>(
+    app: &AppHandle<R>,
+    entries: Vec<(
+        crate::history::ActionHistoryKind,
+        crate::history::ActionSource,
+        String,
+        String,
+        Option<String>,
+        llm::LlmUsage,
+    )>,
+) {
+    let entries: Vec<_> = entries
+        .into_iter()
+        .filter(|(_, _, orig, res, _, _)| !orig.trim().is_empty() && !res.trim().is_empty())
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    let app_for_event = app.clone();
+    tokio::spawn(async move {
+        let results = tokio::task::spawn_blocking(move || {
+            let mut updated_kinds: Vec<&'static str> = Vec::new();
+            for (kind, source, original, result, target_language, usage) in entries {
+                let kind_str = kind.as_str();
+                if let Err(e) = crate::stats::StatsManager::record_action(
+                    kind,
+                    source,
+                    &original,
+                    &result,
+                    usage,
+                ) {
+                    log::warn!("stats: record {kind_str} action failed: {e}");
+                }
+                match crate::history::ActionHistoryManager::add_with_meta(
+                    kind,
+                    original,
+                    result,
+                    target_language,
+                    Some(source),
+                    Some(usage.into()),
+                ) {
+                    Ok(_) => updated_kinds.push(kind_str),
+                    Err(e) => log::warn!("history: record {kind_str} action failed: {e}"),
+                }
+            }
+            updated_kinds
+        })
+        .await;
+        crate::events::stats_updated(&app_for_event);
+        if let Ok(kinds) = results {
+            for kind_str in kinds {
+                crate::events::action_history_updated(&app_for_event, kind_str);
+            }
         }
     });
 }

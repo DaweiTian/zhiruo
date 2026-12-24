@@ -339,7 +339,13 @@ fn save_unlocked(store: &ClipboardStore) -> Result<(), String> {
     let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    if let Err(first_err) = fs::rename(&tmp, &path) {
+        std::thread::sleep(Duration::from_millis(25));
+        if let Err(second_err) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{second_err} (first attempt: {first_err})"));
+        }
+    }
     prune_image_files(store);
     Ok(())
 }

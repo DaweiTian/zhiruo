@@ -282,18 +282,24 @@ export function Picker() {
     // `picker-update` 可能先于本监听器到达（面板首开竞态）：拉一份兜底。
     // WebView2 渲染进程空闲回收后冷启动时 IPC 通道可能尚未就绪，失败重试
     // 几拍——否则面板永远空列表（「闪一下就起不来」的数据面根因）。
+    let disposed = false
+    let retryTimer = 0
     const fetchData = (attempt: number) => {
       void window.electronAPI
         .getPickerData()
-        .then(applyPayload)
+        .then((payload) => {
+          if (!disposed) applyPayload(payload)
+        })
         .catch(() => {
-          if (attempt < 4) {
-            window.setTimeout(() => fetchData(attempt + 1), 250)
+          if (!disposed && attempt < 4) {
+            retryTimer = window.setTimeout(() => fetchData(attempt + 1), 250)
           }
         })
     }
     fetchData(0)
     return () => {
+      disposed = true
+      window.clearTimeout(retryTimer)
       unsub()
       unsubClosing?.()
       enterAnimRef.current?.cancel()

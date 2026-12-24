@@ -679,4 +679,37 @@ describe('computeStats actions & Hub token usage + action achievements', () => {
     expect(stats.actions.daily[todayKey].translateCalls).toBe(1)
     expect(stats.actions.daily[todayKey].explainTokens).toBe(220)
   })
+
+  it('rejects invalid calendar dates, skips zero-activity days, and ignores NaN timestamps', () => {
+    const dirtyStored: StoredDictationStats = {
+      version: 4,
+      backfilled: true,
+      totals: { sessions: 1, characters: 20, audioMs: 1000 },
+      daily: {
+        [todayKey]: { sessions: 1, characters: 20, audioMs: 1000 },
+        '2026-99-99': { sessions: 5, characters: 500, audioMs: 1000 },
+        '2026-02-31': { sessions: 2, characters: 200, audioMs: 1000 },
+        '2026-05-10': { sessions: 0, characters: 0, audioMs: 0 },
+      },
+      hourly: {},
+    }
+    const stats = computeStats(
+      [{ id: 'bad', text: 'bad', timestamp: Number.NaN }],
+      dirtyStored,
+      7,
+      [
+        {
+          id: 'bad-action',
+          kind: 'translate',
+          timestamp: Number.NaN,
+          original: 'hello',
+          result: '你好',
+        },
+      ],
+    )
+    expect(stats.activeDays).toBe(1)
+    expect(stats.streakDays).toBe(1)
+    expect(stats.longestStreak).toBe(1)
+    expect(stats.actions.daily['NaN-NaN-NaN']).toBeUndefined()
+  })
 })

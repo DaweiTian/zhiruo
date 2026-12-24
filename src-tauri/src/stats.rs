@@ -34,6 +34,11 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const STATS_VERSION: u32 = 4;
+/// Minimum version whose `hourly` heatmap buckets are already backfilled.
+/// Kept separate from [`STATS_VERSION`] so future schema bumps (e.g. adding
+/// `actions`) NEVER wipe an already-migrated v3 user's lifetime `hourly`
+/// buckets by re-running `backfill_hourly` against pruned/deleted history.
+const HOURLY_BACKFILL_VERSION: u32 = 3;
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -215,24 +220,44 @@ pub fn count_characters(text: &str) -> u64 {
 }
 
 /// Local calendar day for an epoch-ms timestamp as `YYYY-MM-DD`, matching the
-/// frontend `buildDateKey` (local time, zero-padded).
-fn day_key(timestamp: u64) -> String {
-    let dt = Local
-        .timestamp_millis_opt(timestamp as i64)
+/// frontend `buildDateKey` (local time, zero-padded). Falls back to the
+/// earliest occurrence on DST fall-back ambiguous hours so historical records
+/// never jump to "now".
+fn local_datetime(timestamp: u64) -> chrono::DateTime<Local> {
+    let ms = i64::try_from(timestamp).unwrap_or(i64::MAX);
+    let mapped = Local.timestamp_millis_opt(ms);
+    mapped
         .single()
-        .unwrap_or_else(Local::now);
-    dt.format("%Y-%m-%d").to_string()
+        .or_else(|| mapped.earliest())
+        .unwrap_or_else(Local::now)
+}
+
+fn day_key(timestamp: u64) -> String {
+    local_datetime(timestamp).format("%Y-%m-%d").to_string()
 }
 
 /// Local hour-of-day `0..=23` for an epoch-ms timestamp, from the SAME local
 /// conversion as [`day_key`] so heatmap buckets and day buckets never disagree
 /// around midnight.
 fn hour_of(timestamp: u64) -> u8 {
-    let dt = Local
-        .timestamp_millis_opt(timestamp as i64)
-        .single()
-        .unwrap_or_else(Local::now);
-    dt.hour() as u8
+    local_datetime(timestamp).hour() as u8
+}
+
+fn atomic_write_stats(path: &Path, json: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    if let Err(first_err) = fs::rename(&tmp, path) {
+        // Windows AV / indexer can briefly hold the destination handle; retry once.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        if let Err(second_err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{second_err} (first attempt: {first_err})"));
+        }
+    }
+    Ok(())
 }
 
 pub struct StatsManager;
@@ -244,36 +269,45 @@ pub struct StatsManager;
 /// load -> mutate -> save; interleaved they can lose an accumulation. Every
 /// full sequence runs under this lock. A poisoned mutex is recovered instead
 /// of panicking: the authoritative data is on disk, not in the guard.
+///
+/// Lock ordering invariant: `STATS_LOCK` is NEVER held while acquiring
+/// `HISTORY_LOCK` or `ACTION_HISTORY_LOCK`. Live entry points load raw history
+/// OUTSIDE `STATS_LOCK` (and only when a backfill is actually needed).
 static STATS_LOCK: Mutex<()> = Mutex::new(());
 
 impl StatsManager {
     fn load_from(path: &Path) -> StatsStore {
         match fs::read_to_string(path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(store) => store,
+                Err(e) => {
+                    log::warn!("stats: store corrupted ({e}); backing up to .bak and starting fresh");
+                    let _ = fs::write(path.with_extension("json.bak"), &raw);
+                    StatsStore::default()
+                }
+            },
             Err(_) => StatsStore::default(),
         }
     }
 
     fn save_to(path: &Path, store: &StatsStore) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
         let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-        fs::write(path, json).map_err(|e| e.to_string())
+        atomic_write_stats(path, &json)
     }
 
     /// Fold one successful transcript into the store.
     fn accumulate(store: &mut StatsStore, text: &str, duration_ms: Option<u64>, timestamp: u64) {
         let chars = count_characters(text);
         let audio_ms = duration_ms.unwrap_or(0);
-        store.totals.sessions += 1;
-        store.totals.characters += chars;
-        store.totals.audio_ms += audio_ms;
+        store.totals.sessions = store.totals.sessions.saturating_add(1);
+        store.totals.characters = store.totals.characters.saturating_add(chars);
+        store.totals.audio_ms = store.totals.audio_ms.saturating_add(audio_ms);
         let day = store.daily.entry(day_key(timestamp)).or_default();
-        day.sessions += 1;
-        day.characters += chars;
-        day.audio_ms += audio_ms;
-        *store.hourly.entry(hour_of(timestamp)).or_default() += chars;
+        day.sessions = day.sessions.saturating_add(1);
+        day.characters = day.characters.saturating_add(chars);
+        day.audio_ms = day.audio_ms.saturating_add(audio_ms);
+        let hour_entry = store.hourly.entry(hour_of(timestamp)).or_default();
+        *hour_entry = hour_entry.saturating_add(chars);
     }
 
     /// Fold one successful AI tool action (translate / polish / explain) into the store.
@@ -285,6 +319,9 @@ impl StatsManager {
         usage: crate::llm::LlmUsage,
         timestamp: u64,
     ) {
+        if original.trim().is_empty() {
+            return;
+        }
         let is_hub = source == Some(ActionSource::Hub);
         let chars = count_characters(original);
         let kind_totals = match kind {
@@ -292,42 +329,51 @@ impl StatsManager {
             ActionHistoryKind::Polish => &mut store.actions.polish,
             ActionHistoryKind::Explain => &mut store.actions.explain,
         };
-        kind_totals.calls += 1;
+        kind_totals.calls = kind_totals.calls.saturating_add(1);
         if is_hub {
-            kind_totals.hub_calls += 1;
-            kind_totals.hub_prompt_tokens += usage.prompt_tokens;
-            kind_totals.hub_completion_tokens += usage.completion_tokens;
-            kind_totals.hub_tokens += usage.total_tokens;
+            kind_totals.hub_calls = kind_totals.hub_calls.saturating_add(1);
+            kind_totals.hub_prompt_tokens = kind_totals
+                .hub_prompt_tokens
+                .saturating_add(usage.prompt_tokens);
+            kind_totals.hub_completion_tokens = kind_totals
+                .hub_completion_tokens
+                .saturating_add(usage.completion_tokens);
+            kind_totals.hub_tokens = kind_totals.hub_tokens.saturating_add(usage.total_tokens);
         }
-        kind_totals.characters += chars;
-        kind_totals.prompt_tokens += usage.prompt_tokens;
-        kind_totals.completion_tokens += usage.completion_tokens;
-        kind_totals.total_tokens += usage.total_tokens;
+        kind_totals.characters = kind_totals.characters.saturating_add(chars);
+        kind_totals.prompt_tokens = kind_totals
+            .prompt_tokens
+            .saturating_add(usage.prompt_tokens);
+        kind_totals.completion_tokens = kind_totals
+            .completion_tokens
+            .saturating_add(usage.completion_tokens);
+        kind_totals.total_tokens = kind_totals.total_tokens.saturating_add(usage.total_tokens);
         if usage.estimated && usage.total_tokens > 0 {
-            kind_totals.estimated_calls += 1;
+            kind_totals.estimated_calls = kind_totals.estimated_calls.saturating_add(1);
         }
 
-        *store.actions.hourly_calls.entry(hour_of(timestamp)).or_default() += 1;
+        let hour_entry = store.actions.hourly_calls.entry(hour_of(timestamp)).or_default();
+        *hour_entry = hour_entry.saturating_add(1);
 
         let day = store.actions.daily.entry(day_key(timestamp)).or_default();
-        day.characters += chars;
-        day.total_tokens += usage.total_tokens;
+        day.characters = day.characters.saturating_add(chars);
+        day.total_tokens = day.total_tokens.saturating_add(usage.total_tokens);
         if is_hub {
-            day.hub_calls += 1;
-            day.hub_tokens += usage.total_tokens;
+            day.hub_calls = day.hub_calls.saturating_add(1);
+            day.hub_tokens = day.hub_tokens.saturating_add(usage.total_tokens);
         }
         match kind {
             ActionHistoryKind::Translate => {
-                day.translate_calls += 1;
-                day.translate_tokens += usage.total_tokens;
+                day.translate_calls = day.translate_calls.saturating_add(1);
+                day.translate_tokens = day.translate_tokens.saturating_add(usage.total_tokens);
             }
             ActionHistoryKind::Polish => {
-                day.polish_calls += 1;
-                day.polish_tokens += usage.total_tokens;
+                day.polish_calls = day.polish_calls.saturating_add(1);
+                day.polish_tokens = day.polish_tokens.saturating_add(usage.total_tokens);
             }
             ActionHistoryKind::Explain => {
-                day.explain_calls += 1;
-                day.explain_tokens += usage.total_tokens;
+                day.explain_calls = day.explain_calls.saturating_add(1);
+                day.explain_tokens = day.explain_tokens.saturating_add(usage.total_tokens);
             }
         }
     }
@@ -366,7 +412,7 @@ impl StatsManager {
 
     /// One-shot seeding from the RAW history items (pass `HistoryManager::
     /// load_raw()`, which unlike `get_all()` does NOT apply a read-time prune;
-    /// contents are still bounded by the write-time 90-day prune, see the
+    /// contents are still bounded by the write-time retention prune, see the
     /// module header), so entries past the retention window still count when
     /// they are on disk. Selection-action originals (`source: "selection"`)
     /// are skipped — they enter history for undo/traceability but never pass
@@ -379,7 +425,7 @@ impl StatsManager {
             return false;
         }
         for item in items {
-            if item.source.is_some() {
+            if item.source.as_deref() == Some("selection") {
                 continue;
             }
             Self::accumulate(store, &item.text, item.duration, item.timestamp);
@@ -396,20 +442,21 @@ impl StatsManager {
     /// not-yet-backfilled v2 file would double-count. Returns `true` when it
     /// migrated (caller should persist).
     ///
-    /// Idempotent: once `version` reaches [`STATS_VERSION`] it never touches
-    /// the buckets again, so history deletion / pruning afterwards cannot wipe
-    /// them (the remaining timestamps would rebuild a smaller heatmap).
+    /// Idempotent across all future schema versions (`version >= 3`): once
+    /// `hourly` has been seeded at v3, bumping [`STATS_VERSION`] (e.g. v3 -> v4
+    /// adding `actions`) NEVER clears or rebuilds `hourly`, so history deletion
+    /// or retention pruning cannot wipe lifetime hourly buckets.
     pub fn backfill_hourly(store: &mut StatsStore, items: &[HistoryItem]) -> bool {
-        if store.version >= STATS_VERSION {
+        if store.version >= HOURLY_BACKFILL_VERSION {
             return false;
         }
         store.hourly.clear();
         for item in items {
-            if item.source.is_some() {
+            if item.source.as_deref() == Some("selection") {
                 continue;
             }
-            *store.hourly.entry(hour_of(item.timestamp)).or_default() +=
-                count_characters(&item.text);
+            let hour_entry = store.hourly.entry(hour_of(item.timestamp)).or_default();
+            *hour_entry = hour_entry.saturating_add(count_characters(&item.text));
         }
         store.version = STATS_VERSION;
         true
@@ -420,15 +467,80 @@ impl StatsManager {
         Self::load_or_backfill_all_from(path, raw_items, &[])
     }
 
+    fn apply_backfills(
+        store: &mut StatsStore,
+        raw_items: Option<&[HistoryItem]>,
+        raw_action_items: Option<&[ActionHistoryItem]>,
+    ) -> bool {
+        let mut dirty = false;
+        if !store.backfilled {
+            if let Some(items) = raw_items {
+                dirty |= Self::backfill_from_history(store, items);
+            }
+        }
+        if store.version < HOURLY_BACKFILL_VERSION {
+            if let Some(items) = raw_items {
+                dirty |= Self::backfill_hourly(store, items);
+            } else if store.version < STATS_VERSION {
+                store.version = STATS_VERSION;
+                dirty = true;
+            }
+        } else if store.version < STATS_VERSION {
+            store.version = STATS_VERSION;
+            dirty = true;
+        }
+        if !store.actions.backfilled {
+            if let Some(action_items) = raw_action_items {
+                dirty |= Self::backfill_actions_from_history(store, action_items);
+            }
+        }
+        dirty
+    }
+
+    #[cfg(test)]
     fn load_or_backfill_all_from(
         path: &Path,
         raw_items: &[HistoryItem],
         raw_action_items: &[ActionHistoryItem],
     ) -> StatsStore {
         let mut store = Self::load_from(path);
-        let mut dirty = Self::backfill_from_history(&mut store, raw_items);
-        dirty |= Self::backfill_hourly(&mut store, raw_items);
-        dirty |= Self::backfill_actions_from_history(&mut store, raw_action_items);
+        let dirty = Self::apply_backfills(&mut store, Some(raw_items), Some(raw_action_items));
+        if dirty {
+            if let Err(e) = Self::save_to(path, &store) {
+                log::warn!("stats backfill save failed: {e}");
+            }
+        }
+        store
+    }
+
+    /// Live load-or-backfill that avoids holding `STATS_LOCK` while acquiring
+    /// `HISTORY_LOCK` / `ACTION_HISTORY_LOCK` and skips reading history files
+    /// altogether once backfills have already completed.
+    fn load_or_backfill_live(path: &Path) -> StatsStore {
+        // Fast path: store already backfilled at current schema version.
+        let (need_voice, need_actions) = {
+            let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut store = Self::load_from(path);
+            let need_voice = !store.backfilled || store.version < HOURLY_BACKFILL_VERSION;
+            let need_actions = !store.actions.backfilled;
+            if !need_voice && !need_actions {
+                if store.version < STATS_VERSION {
+                    store.version = STATS_VERSION;
+                    if let Err(e) = Self::save_to(path, &store) {
+                        log::warn!("stats version bump save failed: {e}");
+                    }
+                }
+                return store;
+            }
+            (need_voice, need_actions)
+        };
+        // Load needed raw histories OUTSIDE `STATS_LOCK` to prevent lock nesting.
+        let voice_raw = need_voice.then(HistoryManager::load_raw);
+        let action_raw = need_actions.then(crate::history::ActionHistoryManager::load_raw);
+        // Re-acquire `STATS_LOCK` and re-check flags before applying backfills.
+        let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut store = Self::load_from(path);
+        let dirty = Self::apply_backfills(&mut store, voice_raw.as_deref(), action_raw.as_deref());
         if dirty {
             if let Err(e) = Self::save_to(path, &store) {
                 log::warn!("stats backfill save failed: {e}");
@@ -440,15 +552,10 @@ impl StatsManager {
     /// Current lifetime stats. Self-heals: when the stats file is missing but
     /// history exists (first run / deleted stats file), it backfills once.
     ///
-    /// Runs the whole load-or-backfill (+ persist) sequence under
-    /// [`STATS_LOCK`] so a concurrent `record_add_at_in` can never be lost.
+    /// Serialized by [`STATS_LOCK`]; raw history is loaded outside the lock only
+    /// when a backfill is actually required.
     pub fn get() -> StatsStore {
-        let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::load_or_backfill_all_from(
-            &stats_file(),
-            &HistoryManager::load_raw(),
-            &crate::history::ActionHistoryManager::load_raw(),
-        )
+        Self::load_or_backfill_live(&stats_file())
     }
 
     /// Record one successful transcription into lifetime stats.
@@ -465,15 +572,26 @@ impl StatsManager {
         duration_ms: Option<u64>,
         timestamp: u64,
     ) -> Result<(), String> {
-        Self::record_add_at_in(
-            &stats_file(),
-            &HistoryManager::load_raw(),
-            text,
-            duration_ms,
-            timestamp,
-        )
+        let path = stats_file();
+        let (need_voice, need_actions) = {
+            let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            let probe = Self::load_from(&path);
+            (
+                !probe.backfilled || probe.version < HOURLY_BACKFILL_VERSION,
+                !probe.actions.backfilled,
+            )
+        };
+        let raw_items = need_voice.then(HistoryManager::load_raw);
+        let raw_action_items = need_actions.then(crate::history::ActionHistoryManager::load_raw);
+
+        let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut store = Self::load_from(&path);
+        let _ = Self::apply_backfills(&mut store, raw_items.as_deref(), raw_action_items.as_deref());
+        Self::accumulate(&mut store, text, duration_ms, timestamp);
+        Self::save_to(&path, &store)
     }
 
+    #[cfg(test)]
     fn record_add_at_in(
         path: &Path,
         raw_items: &[HistoryItem],
@@ -485,11 +603,7 @@ impl StatsManager {
         // (see [`STATS_LOCK`]): concurrent `get` / `record_add` calls can never
         // interleave and drop one accumulation.
         let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut store = Self::load_or_backfill_all_from(
-            path,
-            raw_items,
-            &crate::history::ActionHistoryManager::load_raw(),
-        );
+        let mut store = Self::load_or_backfill_all_from(path, raw_items, &[]);
         Self::accumulate(&mut store, text, duration_ms, timestamp);
         Self::save_to(path, &store)
     }
@@ -506,6 +620,9 @@ impl StatsManager {
         usage: crate::llm::LlmUsage,
     ) -> Result<(), String> {
         let _ = result;
+        if original.trim().is_empty() {
+            return Ok(());
+        }
         Self::record_action_at(kind, source, original, usage, now_ms())
     }
 
@@ -516,18 +633,29 @@ impl StatsManager {
         usage: crate::llm::LlmUsage,
         timestamp: u64,
     ) -> Result<(), String> {
-        Self::record_action_at_in(
-            &stats_file(),
-            &HistoryManager::load_raw(),
-            &crate::history::ActionHistoryManager::load_raw(),
-            kind,
-            source,
-            original,
-            usage,
-            timestamp,
-        )
+        if original.trim().is_empty() {
+            return Ok(());
+        }
+        let path = stats_file();
+        let (need_voice, need_actions) = {
+            let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            let probe = Self::load_from(&path);
+            (
+                !probe.backfilled || probe.version < HOURLY_BACKFILL_VERSION,
+                !probe.actions.backfilled,
+            )
+        };
+        let raw_items = need_voice.then(HistoryManager::load_raw);
+        let raw_action_items = need_actions.then(crate::history::ActionHistoryManager::load_raw);
+
+        let _guard = STATS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut store = Self::load_from(&path);
+        let _ = Self::apply_backfills(&mut store, raw_items.as_deref(), raw_action_items.as_deref());
+        Self::accumulate_action(&mut store, kind, Some(source), original, usage, timestamp);
+        Self::save_to(&path, &store)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_action_at_in(
         path: &Path,
@@ -1033,5 +1161,51 @@ mod tests {
         let after_clear = StatsManager::load_or_backfill_all_from(&path, &[], &[]);
         assert_eq!(after_clear.actions, seeded.actions);
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v3_to_v4_upgrade_preserves_existing_hourly_buckets() {
+        let path = temp_path("v3-to-v4-preserve-hourly");
+        // Existing v3 user: hourly already recorded 500 chars at hour 14,
+        // and history was later cleared/pruned so raw_items is empty.
+        let legacy = r#"{
+            "version": 3,
+            "backfilled": true,
+            "totals": { "sessions": 10, "characters": 500, "audioMs": 12000 },
+            "daily": { "2026-01-01": { "sessions": 10, "characters": 500, "audioMs": 12000 } },
+            "hourly": { "14": 500 }
+        }"#;
+        fs::write(&path, legacy).expect("write v3 stats");
+        let action_items = vec![ActionHistoryItem {
+            id: "a1".into(),
+            kind: ActionHistoryKind::Translate,
+            timestamp: now_ms(),
+            original: "hello".into(),
+            result: "你好".into(),
+            target_language: Some("chinese".into()),
+            source: Some(ActionSource::Hub),
+            usage: None,
+        }];
+
+        let upgraded = StatsManager::load_or_backfill_all_from(&path, &[], &action_items);
+        assert_eq!(upgraded.version, STATS_VERSION);
+        // v3 hourly MUST NOT be wiped when upgrading to v4!
+        assert_eq!(upgraded.hourly.get(&14), Some(&500));
+        // Actions backfill still runs once on v3 -> v4 upgrade.
+        assert!(upgraded.actions.backfilled);
+        assert_eq!(upgraded.actions.translate.calls, 1);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn corrupted_stats_file_is_backed_up_to_bak() {
+        let path = temp_path("corrupt-bak");
+        fs::write(&path, "{not valid json").expect("write corrupt");
+        let store = StatsManager::load_from(&path);
+        assert_eq!(store.totals.sessions, 0);
+        let bak = path.with_extension("json.bak");
+        assert_eq!(fs::read_to_string(&bak).unwrap(), "{not valid json");
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&bak);
     }
 }

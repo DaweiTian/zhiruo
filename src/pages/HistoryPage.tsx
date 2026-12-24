@@ -140,12 +140,16 @@ export default function HistoryPage() {
     const unsubTranscription = window.electronAPI.onTranscription(() => {
       void loadHistory(true)
     })
+    const unsubHistory = window.electronAPI.onHistoryUpdated?.(() => {
+      void loadHistory(true)
+    })
     const unsubConfig = window.electronAPI.onConfigUpdated((nextConfig) => {
       setRetentionDays(normalizeHistoryConfig(nextConfig?.history).retentionDays)
       void loadHistory(true)
     })
     return () => {
       unsubTranscription()
+      unsubHistory?.()
       unsubConfig()
     }
   }, [loadHistory])
@@ -215,10 +219,12 @@ export default function HistoryPage() {
   const { visibleWindow, measureRef } = useVirtualList(virtualRows, listRef)
   const visibleRows = flatRows.slice(visibleWindow.start, visibleWindow.end)
 
-  const selected = React.useMemo(
-    () => items.find((item) => item.id === selectedId) ?? null,
-    [items, selectedId],
-  )
+  // 选中项始终跟随当前筛选结果：搜索后若原选中项被过滤掉，自动落到第一条匹配项。
+  const selected = React.useMemo(() => {
+    if (filteredItems.length === 0) return null
+    const match = filteredItems.find((item) => item.id === selectedId)
+    return match ?? filteredItems[0] ?? null
+  }, [filteredItems, selectedId])
 
   const selectItem = React.useCallback((id: string) => {
     setSelectedId(id)
@@ -279,15 +285,22 @@ export default function HistoryPage() {
     async (id: string) => {
       try {
         await window.electronAPI.deleteHistoryItem(id)
-        setItems((prev) => prev.filter((item) => item.id !== id))
-        setSelectedId((prev) => (prev === id ? null : prev))
+        const nextList = items.filter((item) => item.id !== id)
+        setItems(nextList)
+        setSelectedId((prev) => {
+          if (prev !== id) return prev
+          if (nextList.length === 0) return null
+          const oldIdx = items.findIndex((item) => item.id === id)
+          const fallback = nextList[Math.min(Math.max(oldIdx, 0), nextList.length - 1)]
+          return fallback?.id ?? null
+        })
         toast.success(t('history.deleteSuccess'))
       } catch (error) {
         console.error('Failed to delete item:', error)
         toast.error(t('history.deleteFailed'))
       }
     },
-    [t],
+    [items, t],
   )
 
   const clearAll = React.useCallback(async () => {
@@ -363,7 +376,7 @@ export default function HistoryPage() {
             </button>
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-60">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -445,7 +458,11 @@ export default function HistoryPage() {
                     selected={selectedId === row.item.id}
                     time={formatTime(row.item.timestamp)}
                     charLabel={formatNumber(countCharacters(row.item.text))}
-                    seconds={Math.max(1, Math.round((row.item.duration ?? 0) / 1000))}
+                    seconds={
+                      row.item.duration && row.item.duration > 0
+                        ? Math.max(1, Math.round(row.item.duration / 1000))
+                        : null
+                    }
                     onSelect={selectItem}
                     onCopy={copyToClipboard}
                     onDelete={requestDelete}
@@ -534,7 +551,7 @@ interface HistoryRowProps {
   selected: boolean
   time: string
   charLabel: string
-  seconds: number
+  seconds: number | null
   onSelect: (id: string) => void
   onCopy: (text: string) => void
   onDelete: (item: HistoryItem) => void
@@ -607,14 +624,14 @@ const HistoryRow = React.memo(
                 <Type className="h-3 w-3" />
                 {selectionLabel}
               </span>
-            ) : (
+            ) : seconds !== null ? (
               <span className="tnum inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5">
                 <span className="h-3 w-6 text-primary">
                   <VoiceWave bars={7} active={false} />
                 </span>
                 {secondsLabel(seconds)}
               </span>
-            )}
+            ) : null}
             <span className="tnum inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5">
               <Type className="h-3 w-3" />
               {charLabel} {charUnit}
@@ -680,9 +697,10 @@ function DetailPane({
     )
   }
 
-  const seconds = Math.max(1, Math.round((item.duration ?? 0) / 1000))
+  const hasDuration = Boolean(item.duration && item.duration > 0)
+  const seconds = hasDuration ? Math.max(1, Math.round((item.duration ?? 0) / 1000)) : null
   const chars = countCharacters(item.text)
-  const cpm = Math.round(chars / (seconds / 60))
+  const cpm = seconds !== null && chars > 0 ? Math.round(chars / (seconds / 60)) : null
   // 选区原文：无录音时长 / 语速，展示来源徽标代替。
   const isSelection = item.source === 'selection'
 
@@ -716,13 +734,22 @@ function DetailPane({
       ) : (
         <div className="grid grid-cols-3 gap-2 px-5 pb-4">
           <DetailStat value={formatNumber(chars)} label={t('history.detail.chars')} />
-          <DetailStat value={`${seconds}s`} label={t('history.detail.duration')} />
-          <DetailStat value={formatNumber(cpm)} label={t('history.detail.speed')} />
+          <DetailStat
+            value={seconds !== null ? `${seconds}s` : '—'}
+            label={t('history.detail.duration')}
+          />
+          <DetailStat
+            value={cpm !== null ? formatNumber(cpm) : '—'}
+            label={t('history.detail.speed')}
+          />
         </div>
       )}
       <div className="flex items-center gap-2 border-t px-5 py-3.5">
         <Button
-          className={cn('flex-1', copied && 'bg-success text-white hover:bg-success/90')}
+          className={cn(
+            'flex-1',
+            copied && 'bg-success text-success-foreground hover:bg-success/90',
+          )}
           size="sm"
           onClick={() => onCopy(item.text)}
         >

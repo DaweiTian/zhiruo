@@ -76,11 +76,13 @@ function toPreviewText(text: string, kind: ActionHistoryKind): string {
   if (kind !== 'explain') return text
   return text
     .replace(/```[\w-]*\n?/g, '')
-    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^#{1,6}\s+(.+)$/gm, '$1 — ')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^>\s?/gm, '')
     .replace(/^[-*+]\s+/gm, '· ')
+    .replace(/\n{2,}/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -282,10 +284,12 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
     [kind, reportError, t],
   )
 
-  // 仅在切换历史类别（kind）时重置搜索词与选中项；切换界面语言不打断当前筛选与选中态。
+  // 仅在切换历史类别（kind）时重置搜索词、选中项与旧列表，避免旧类内容闪现。
   React.useEffect(() => {
     setSearchQuery('')
     setSelectedId(null)
+    setItems([])
+    setConfirmTarget(null)
   }, [kind])
 
   React.useEffect(() => {
@@ -366,10 +370,12 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
   const { visibleWindow, measureRef } = useVirtualList(virtualRows, listRef)
   const visibleRows = flatRows.slice(visibleWindow.start, visibleWindow.end)
 
-  const selected = React.useMemo(
-    () => items.find((item) => item.id === selectedId) ?? null,
-    [items, selectedId],
-  )
+  // 选中项始终跟随当前筛选结果：搜索后若原选中项被过滤掉，自动落到第一条匹配项。
+  const selected = React.useMemo(() => {
+    if (filteredItems.length === 0) return null
+    const match = filteredItems.find((item) => item.id === selectedId)
+    return match ?? filteredItems[0] ?? null
+  }, [filteredItems, selectedId])
 
   const selectItem = React.useCallback((id: string) => {
     setSelectedId(id)
@@ -423,15 +429,22 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
     async (id: string) => {
       try {
         await window.electronAPI.deleteActionHistoryItem(kind, id)
-        setItems((prev) => prev.filter((item) => item.id !== id))
-        setSelectedId((prev) => (prev === id ? null : prev))
+        const nextList = items.filter((item) => item.id !== id)
+        setItems(nextList)
+        setSelectedId((prev) => {
+          if (prev !== id) return prev
+          if (nextList.length === 0) return null
+          const oldIdx = items.findIndex((item) => item.id === id)
+          const fallback = nextList[Math.min(Math.max(oldIdx, 0), nextList.length - 1)]
+          return fallback?.id ?? null
+        })
         toast.success(t('history.deleteSuccess'))
       } catch (error) {
         reportError(`Failed to delete ${kind} history item`, error)
         toast.error(t('history.deleteFailed'))
       }
     },
-    [kind, reportError, t],
+    [items, kind, reportError, t],
   )
 
   const clearAll = React.useCallback(async () => {
@@ -508,7 +521,7 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
             </button>
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-60">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -562,7 +575,7 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
           />
         </div>
       ) : (
-        <div className="mt-6 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_348px]">
+        <div className="mt-6 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_332px]">
           <div ref={listRef} className="flex flex-col">
             <div style={{ height: visibleWindow.topSpacer }} aria-hidden />
             {visibleRows.map((row) =>
@@ -598,6 +611,8 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
                     selected={selectedId === row.item.id}
                     time={formatTime(row.item.timestamp)}
                     resultChars={formatNumber(countCharacters(row.item.result))}
+                    tokenCount={row.item.usage?.totalTokens ?? 0}
+                    tokenEstimated={Boolean(row.item.usage?.estimated)}
                     targetLanguageLabel={
                       kind === 'translate'
                         ? formatTargetLanguageLabel(row.item.targetLanguage, i18n.language)
@@ -709,6 +724,8 @@ interface ActionHistoryRowProps {
   selected: boolean
   time: string
   resultChars: string
+  tokenCount: number
+  tokenEstimated: boolean
   targetLanguageLabel: string
   onSelect: (id: string) => void
   onCopy: (text: string) => void
@@ -728,6 +745,8 @@ const ActionHistoryRow = React.memo(
     selected,
     time,
     resultChars,
+    tokenCount,
+    tokenEstimated,
     targetLanguageLabel,
     onSelect,
     onCopy,
@@ -738,10 +757,14 @@ const ActionHistoryRow = React.memo(
     resultLabel,
     charUnit,
   }: ActionHistoryRowProps) => {
+    const { t, i18n } = useTranslation()
+    const numberFormatter = React.useMemo(
+      () => new Intl.NumberFormat(getLocale(i18n.language)),
+      [i18n.language],
+    )
     const handleSelect = React.useCallback(() => onSelect(item.id), [item.id, onSelect])
     const handleCopy = React.useCallback(() => onCopy(item.result), [item.result, onCopy])
     const handleDelete = React.useCallback(() => onDelete(item), [item, onDelete])
-    const tokenCount = item.usage?.totalTokens ?? 0
 
     return (
       <div
@@ -796,7 +819,7 @@ const ActionHistoryRow = React.memo(
             {item.source === 'hub' && (
               <span className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-0.5 font-medium text-primary">
                 <Zap className="h-3 w-3" />
-                Hub
+                {t('actionHistory.source.hub')}
               </span>
             )}
             <span className="tnum inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5">
@@ -804,8 +827,12 @@ const ActionHistoryRow = React.memo(
               {resultChars} {charUnit}
             </span>
             {tokenCount > 0 && (
-              <span className="tnum inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5">
-                {tokenCount} tk
+              <span
+                className="tnum inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5"
+                title={tokenEstimated ? t('actionHistory.tokenEstimatedHint') : undefined}
+              >
+                {numberFormatter.format(tokenCount)} {t('home.stats.tokensUnit')}
+                {tokenEstimated ? '*' : ''}
               </span>
             )}
           </div>
@@ -879,6 +906,8 @@ function ActionDetailPane({
 
   const originalChars = countCharacters(item.original)
   const resultChars = countCharacters(item.result)
+  const usage = item.usage && item.usage.totalTokens > 0 ? item.usage : null
+  const sourceLabel = item.source ? t(`actionHistory.source.${item.source}`) : ''
 
   return (
     <div className="sticky top-3 flex max-h-[min(500px,calc(100vh-245px))] flex-col overflow-hidden rounded-2xl border bg-card shadow-sm">
@@ -896,8 +925,16 @@ function ActionDetailPane({
         <div className="mt-3 font-display text-[19px] font-semibold text-foreground">
           {formatTime(item.timestamp)}
         </div>
-        <div className="mt-0.5 text-xs text-muted-foreground">
-          {dateLabel} · {weekday}
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          <span>
+            {dateLabel} · {weekday}
+          </span>
+          {sourceLabel && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-[10.5px] font-medium text-foreground/80">
+              {item.source === 'hub' && <Zap className="h-2.5 w-2.5 text-primary" />}
+              {sourceLabel}
+            </span>
+          )}
         </div>
       </div>
 
@@ -943,19 +980,35 @@ function ActionDetailPane({
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 px-5 pb-4 pt-1">
+      <div className={cn('grid gap-2 px-5 pb-4 pt-1', usage ? 'grid-cols-3' : 'grid-cols-2')}>
         <DetailStat value={formatNumber(originalChars)} label={t('actionHistory.originalChars')} />
         <DetailStat
           value={formatNumber(resultChars)}
           label={t('actionHistory.resultChars', { label: resultLabel })}
         />
+        {usage && (
+          <DetailStat
+            value={`${formatNumber(usage.totalTokens)}${usage.estimated ? '*' : ''}`}
+            label={t('actionHistory.tokens.total')}
+            title={
+              [
+                usage.promptTokens > 0 || usage.completionTokens > 0
+                  ? `${t('actionHistory.tokens.prompt')} ${formatNumber(usage.promptTokens)} / ${t('actionHistory.tokens.completion')} ${formatNumber(usage.completionTokens)}`
+                  : '',
+                usage.estimated ? t('actionHistory.tokenEstimatedHint') : '',
+              ]
+                .filter(Boolean)
+                .join(' · ') || undefined
+            }
+          />
+        )}
       </div>
 
       <div className="flex items-center gap-2 border-t px-5 py-3.5">
         <Button
           className={cn(
             'flex-1',
-            copiedTarget === 'result' && 'bg-success text-white hover:bg-success/90',
+            copiedTarget === 'result' && 'bg-success text-success-foreground hover:bg-success/90',
           )}
           size="sm"
           onClick={() => onCopy(item.result, 'result')}
@@ -977,11 +1030,13 @@ function ActionDetailPane({
   )
 }
 
-function DetailStat({ value, label }: { value: string; label: string }) {
+function DetailStat({ value, label, title }: { value: string; label: string; title?: string }) {
   return (
-    <div className="rounded-lg bg-secondary px-1.5 py-2.5 text-center">
+    <div className="rounded-lg bg-secondary px-1.5 py-2.5 text-center" title={title}>
       <div className="tnum font-display text-[17px] font-semibold text-foreground">{value}</div>
-      <div className="mt-0.5 text-[10.5px] text-muted-foreground">{label}</div>
+      <div className="mt-0.5 truncate text-[10.5px] text-muted-foreground" title={label}>
+        {label}
+      </div>
     </div>
   )
 }

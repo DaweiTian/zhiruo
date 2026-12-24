@@ -595,6 +595,16 @@ pub fn harden_result_frame<R: tauri::Runtime>(window: &WebviewWindow<R>) {
     clear_dwm_window_backdrop(window);
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn window_hwnd<R: tauri::Runtime>(window: &WebviewWindow<R>) -> isize {
+    window.hwnd().map(|h| h.0 as isize).unwrap_or(0)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn window_hwnd<R: tauri::Runtime>(_window: &WebviewWindow<R>) -> isize {
+    0
+}
+
 /// Main-window hardening: strip only the DWM focus frame. The main window must
 /// stay focusable and interactive, so `WS_EX_NOACTIVATE` is deliberately *not*
 /// applied here. Idempotent; applied on creation and on every open path.

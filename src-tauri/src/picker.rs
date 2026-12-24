@@ -303,7 +303,7 @@ pub fn open_picker<R: Runtime>(app: &AppHandle<R>, focus: PickerFocus, cursor: (
         }
     };
     // 若上次关闭未能切走前台且在淡出窗内重开，绝不把 picker 自身记为 prev_foreground。
-    let picker_hwnd = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
+    let picker_hwnd = crate::windowing::window_hwnd(&window);
     if picker_hwnd != 0 && initial_fg == picker_hwnd {
         let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
         if session.open_gen == gen && session.prev_foreground == picker_hwnd {

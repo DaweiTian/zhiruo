@@ -1,18 +1,21 @@
 import {
   BookOpen,
-  Flag,
+  Crown,
+  Cpu,
   Flame,
   Gem,
   Hash,
   Headphones,
   Languages,
   Library,
+  Lightbulb,
   Medal,
+  Mic,
   Moon,
   Radio,
-  Rocket,
   Sparkles,
   Sunrise,
+  TrendingUp,
   Trophy,
   Wand2,
   Zap,
@@ -27,13 +30,13 @@ interface BadgeGridProps {
 }
 
 const BADGE_ICONS: Record<AllBadgeId, ReactNode> = {
-  'first-dictation': <Flag className="h-4 w-4" />,
+  'first-dictation': <Mic className="h-4 w-4" />,
   'chars-1k': <Hash className="h-4 w-4" />,
   'chars-10k': <BookOpen className="h-4 w-4" />,
   'chars-100k': <Library className="h-4 w-4" />,
   'chars-1m': <Gem className="h-4 w-4" />,
   'day-1k': <Zap className="h-4 w-4" />,
-  'day-5k': <Rocket className="h-4 w-4" />,
+  'day-5k': <TrendingUp className="h-4 w-4" />,
   'streak-7': <Flame className="h-4 w-4" />,
   'streak-30': <Trophy className="h-4 w-4" />,
   'streak-100': <Medal className="h-4 w-4" />,
@@ -43,10 +46,10 @@ const BADGE_ICONS: Record<AllBadgeId, ReactNode> = {
   'night-owl': <Moon className="h-4 w-4" />,
   'first-translate': <Languages className="h-4 w-4" />,
   'first-polish': <Sparkles className="h-4 w-4" />,
-  'first-explain': <BookOpen className="h-4 w-4" />,
+  'first-explain': <Lightbulb className="h-4 w-4" />,
   'hub-all-rounder': <Wand2 className="h-4 w-4" />,
-  'action-pro': <Zap className="h-4 w-4" />,
-  'token-10k': <Gem className="h-4 w-4" />,
+  'action-pro': <Crown className="h-4 w-4" />,
+  'token-10k': <Cpu className="h-4 w-4" />,
 }
 
 const ACTION_BADGE_SET = new Set<AllBadgeId>(ACTION_BADGE_IDS)

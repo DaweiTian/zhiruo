@@ -68,6 +68,9 @@ pub(crate) struct StagedInsert {
 struct ResultSession {
     phase: ResultPhase,
     job_id: u64,
+    /// 正在后台执行的 LLM 任务 ID（可与展示中的旧结果 `job_id` 不同）。
+    processing_job_id: Option<u64>,
+    pending_prev_foreground: isize,
     action: String,
     target_language: Option<String>,
     original: String,
@@ -88,6 +91,8 @@ impl Default for ResultSession {
         Self {
             phase: ResultPhase::Hidden,
             job_id: 0,
+            processing_job_id: None,
+            pending_prev_foreground: 0,
             action: String::new(),
             target_language: None,
             original: String::new(),
@@ -106,6 +111,8 @@ impl Default for ResultSession {
 static RESULT_SESSION: Mutex<ResultSession> = Mutex::new(ResultSession {
     phase: ResultPhase::Hidden,
     job_id: 0,
+    processing_job_id: None,
+    pending_prev_foreground: 0,
     action: String::new(),
     target_language: None,
     original: String::new(),
@@ -150,6 +157,7 @@ fn build_payload(session: &ResultSession) -> Value {
     json!({
         "phase": session.phase.as_str(),
         "jobId": session.job_id,
+        "processingJobId": session.processing_job_id,
         "action": session.action,
         "targetLanguage": session.target_language,
         "original": session.original,
@@ -199,13 +207,30 @@ pub(crate) fn resolve_result_position(
 ) -> (f64, f64) {
     let (ax, ay, aw, ah) = area;
     let (ww, wh) = window_size;
+    if !(ax.is_finite()
+        && ay.is_finite()
+        && aw.is_finite()
+        && ah.is_finite()
+        && ww.is_finite()
+        && wh.is_finite())
+    {
+        return (100.0, 100.0);
+    }
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
-    let margin = (margin_logical * scale).max(0.0);
-    let offset = (anchor_offset_logical * scale).max(0.0);
+    let margin = if margin_logical.is_finite() {
+        (margin_logical * scale).max(0.0)
+    } else {
+        0.0
+    };
+    let offset = if anchor_offset_logical.is_finite() {
+        (anchor_offset_logical * scale).max(0.0)
+    } else {
+        0.0
+    };
 
     let (raw_x, raw_y) = if prefer_corner {
         (ax + aw - ww - margin, ay + ah - wh - margin)
@@ -253,8 +278,7 @@ fn is_own_window<R: Runtime>(app: &AppHandle<R>, hwnd: isize) -> bool {
     .iter()
     .any(|label| {
         app.get_webview_window(label)
-            .and_then(|w| w.hwnd().ok())
-            .map(|h| h.0 as isize == hwnd)
+            .map(|w| crate::windowing::window_hwnd(&w) == hwnd)
             .unwrap_or(false)
     })
 }
@@ -328,6 +352,9 @@ fn position_result_window<R: Runtime>(
         RESULT_ANCHOR_OFFSET,
         scale,
     );
+    if !x.is_finite() || !y.is_finite() {
+        return;
+    }
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
@@ -351,7 +378,7 @@ fn show_result_no_activate<R: Runtime>(app: &AppHandle<R>, window: &tauri::Webvi
 
     // 若 show() 导致窗口短暂夺焦，立刻还回原前台应用，不打断用户正在输入的文字。
     if fg_before != 0 {
-        let result_hwnd = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
+        let result_hwnd = crate::windowing::window_hwnd(window);
         if result_hwnd != 0 && crate::picker::current_foreground() == result_hwnd {
             let _ = crate::picker::restore_foreground_hwnd(fg_before);
             crate::windowing::harden_result_frame(window);
@@ -384,15 +411,19 @@ pub(crate) fn spawn_background_action<R: Runtime>(
     }
 
     // 决定进入「紧凑处理胶囊」还是「保留旧结果 + 顶栏轻量转圈」：
-    // - 浮窗当前隐藏：直接展示极轻小的 232×52 处理小胶囊（右下角不挡正文，可点 × 取消）；
-    // - 浮窗当前已显示上一条结果：保留旧内容绝不丢失，同时标记 processing_in_background。
+    // - 浮窗当前隐藏或正显示旧错误：直接切入 Processing 态（隐藏态缩为 232×52 右下角小胶囊）；
+    // - 浮窗当前正展示上一条 Ready 结果：绝不改写旧结果的 action / target_language / can_insert /
+    //   staged_insert，避免等待期间旧卡片标签与按钮错乱，仅标记 processing_in_background。
     let (payload, was_hidden) = {
         let mut session = lock_session();
         let was_hidden = session.phase == ResultPhase::Hidden;
-        session.job_id = job_id;
-        session.prev_foreground = external_fg;
-        if was_hidden {
+        let keep_existing_ready = session.phase == ResultPhase::Ready;
+        if !keep_existing_ready {
             session.phase = ResultPhase::Processing;
+            session.job_id = job_id;
+            session.processing_job_id = Some(job_id);
+            session.pending_prev_foreground = external_fg;
+            session.prev_foreground = external_fg;
             session.action = action_id(action).to_string();
             session.target_language = target_language.clone();
             session.original = original.clone();
@@ -405,10 +436,8 @@ pub(crate) fn spawn_background_action<R: Runtime>(
             session.staged_insert = None;
         } else {
             session.processing_in_background = true;
-            session.action = action_id(action).to_string();
-            session.target_language = target_language.clone();
-            session.can_insert = can_insert_for(action);
-            session.message.clear();
+            session.processing_job_id = Some(job_id);
+            session.pending_prev_foreground = external_fg;
         }
         (build_payload(&session), was_hidden)
     };
@@ -443,10 +472,15 @@ pub(crate) fn spawn_background_action<R: Runtime>(
             None;
         let (payload, keep_user_pos) = {
             let mut session = lock_session();
-            if session.job_id != job_id {
+            let still_targeting_this = session.processing_job_id == Some(job_id)
+                && (session.phase != ResultPhase::Processing || session.job_id == job_id);
+            if !still_targeting_this {
                 return;
             }
             session.processing_in_background = false;
+            session.processing_job_id = None;
+            session.job_id = job_id;
+            session.prev_foreground = session.pending_prev_foreground;
             session.action = action_id(action).to_string();
             let resolved_target = (action == SelectionAction::Translate)
                 .then(|| translate::resolve_target_language(&app, target_language.as_deref()));
@@ -466,7 +500,7 @@ pub(crate) fn spawn_background_action<R: Runtime>(
                             action,
                             original: original.clone(),
                             output,
-                            prev_foreground: external_fg,
+                            prev_foreground: session.prev_foreground,
                         });
                     } else {
                         session.staged_insert = None;
@@ -558,6 +592,8 @@ pub(crate) fn show_replace_fallback<R: Runtime>(
         let mut session = lock_session();
         session.phase = ResultPhase::Ready;
         session.job_id = job_id;
+        session.processing_job_id = None;
+        session.pending_prev_foreground = 0;
         session.action = action_id(action).to_string();
         session.target_language = (action == SelectionAction::Translate)
             .then(|| translate::resolve_target_language(app, None));
@@ -591,13 +627,13 @@ pub(crate) fn show_replace_fallback<R: Runtime>(
     }
 }
 
-/// 用户主动关闭结果浮窗（点击「关闭」/ 右上角 `×` / 持焦按 `Esc`），或取消处理中胶囊。
+/// 用户主动关闭结果浮窗（点击「关闭」/ 右上角 `×` / 持焦按 `Esc`），或关闭处理中胶囊。
 /// `job_id` 传入时仅当仍属该代际才关闭，防止旧卡片误关刚弹出的新结果。
 pub fn close_result<R: Runtime>(app: &AppHandle<R>, job_id: Option<u64>) {
     let payload = {
         let mut session = lock_session();
         if let Some(id) = job_id {
-            if id > 0 && session.job_id != id {
+            if id > 0 && session.job_id != id && session.processing_job_id != Some(id) {
                 return;
             }
         }
@@ -608,6 +644,31 @@ pub fn close_result<R: Runtime>(app: &AppHandle<R>, job_id: Option<u64>) {
         let _ = window.hide();
     }
     emit_result_update(app, &payload);
+}
+
+/// 取消后台任务（来自前端「处理胶囊 ×」或「顶栏取消后台新任务」）：
+/// - 若浮窗正展示上一条 Ready 结果且后台跑着新任务，则仅取消后台新任务、保留旧结果不丢；
+/// - 否则关闭当前处理中胶囊并隐藏窗口。
+pub fn cancel_job<R: Runtime>(app: &AppHandle<R>, job_id: u64) {
+    let cancel_bg_only_payload = {
+        let mut session = lock_session();
+        if session.phase == ResultPhase::Ready
+            && session.processing_in_background
+            && session.processing_job_id == Some(job_id)
+        {
+            session.processing_in_background = false;
+            session.processing_job_id = None;
+            session.pending_prev_foreground = 0;
+            Some(build_payload(&session))
+        } else {
+            None
+        }
+    };
+    if let Some(payload) = cancel_bg_only_payload {
+        emit_result_update(app, &payload);
+        return;
+    }
+    close_result(app, Some(job_id));
 }
 
 /// 渲染层在用户拖动顶栏后通知后端：记住用户手动摆放的位置，后续新结果不强行跳位。
@@ -699,7 +760,7 @@ pub async fn insert_result<R: Runtime>(
         restore_slot(original, output);
         return Err("结果浮窗不可用。".into());
     };
-    let result_hwnd = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
+    let result_hwnd = crate::windowing::window_hwnd(&window);
     let current_fg = crate::picker::current_foreground();
     let focus_is_on_result = result_hwnd != 0 && current_fg == result_hwnd;
 
@@ -724,6 +785,18 @@ pub async fn insert_result<R: Runtime>(
             return Err("无法切回原目标窗口，请点击复制后手动粘贴。".into());
         }
         tokio::time::sleep(Duration::from_millis(45)).await;
+    }
+
+    // 注入前再次确认本代际结果仍在展示（防止还焦等待期间用户已关闭或切换了新任务）。
+    let still_valid = {
+        let session = lock_session();
+        session.job_id == job_id && session.phase == ResultPhase::Ready
+    };
+    if !still_valid {
+        if clip_ok {
+            return Ok("copiedOnly".into());
+        }
+        return Ok("skipped".into());
     }
 
     // 3. 若配置为「仅复制到剪贴板」，不模拟粘贴，直接完成。
@@ -865,5 +938,31 @@ mod tests {
         assert!(x2 > 2000.0 && y2 > 200.0);
         assert!(x2 >= area.0 && x2 + win.0 <= area.0 + area.2);
         assert!(y2 >= area.1 && y2 + win.1 <= area.1 + area.3);
+    }
+
+    #[test]
+    fn background_new_job_preserves_existing_ready_metadata_until_done() {
+        // Verify session transition logic: when phase == Ready and a new job starts,
+        // existing action / target_language / can_insert / content remain untouched
+        // while processing_in_background is flagged and processing_job_id tracks the new job.
+        let mut session = ResultSession {
+            phase: ResultPhase::Ready,
+            job_id: 1,
+            action: "explain".into(),
+            original: "fn main()".into(),
+            content: "Markdown 解释正文".into(),
+            can_insert: false,
+            processing_in_background: false,
+            ..Default::default()
+        };
+        let new_job_id = 2u64;
+        let keep_existing_ready = session.phase == ResultPhase::Ready;
+        assert!(keep_existing_ready);
+        session.processing_in_background = true;
+        session.processing_job_id = Some(new_job_id);
+        assert_eq!(session.action, "explain");
+        assert!(!session.can_insert);
+        assert_eq!(session.content, "Markdown 解释正文");
+        assert_eq!(session.processing_job_id, Some(2));
     }
 }

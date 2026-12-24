@@ -232,7 +232,7 @@ export const countCharacters = (text: string): number =>
 
 const sumValues = (values: number[]): number => values.reduce((total, value) => total + value, 0)
 
-const buildDateKey = (date: Date): string => {
+export const buildDateKey = (date: Date): string => {
   const year = date.getFullYear()
   const month = String(date.getMonth() + 1).padStart(2, '0')
   const day = String(date.getDate()).padStart(2, '0')
@@ -261,10 +261,22 @@ function derivePeak(daily: Map<string, number> | Record<string, number>): {
   return { peakDayCharacters, peakDayKey }
 }
 
-/** `YYYY-MM-DD` -> 自 Unix 纪元起的「日序号」（UTC 零点整除，不受夏令时影响）。 */
+const DATE_KEY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
+
+/** `YYYY-MM-DD` -> 自 Unix 纪元起的「日序号」（UTC 零点整除，不受夏令时影响）；非法日期返回 NaN。 */
 function dayKeyToIndex(key: string): number {
-  const [y, m, d] = key.split('-').map(Number)
-  return Date.UTC(y, m - 1, d) / 86_400_000
+  const match = DATE_KEY_PATTERN.exec(key)
+  if (!match) return Number.NaN
+  const y = Number(match[1])
+  const m = Number(match[2])
+  const d = Number(match[3])
+  if (m < 1 || m > 12 || d < 1 || d > 31) return Number.NaN
+  const ms = Date.UTC(y, m - 1, d)
+  const check = new Date(ms)
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) {
+    return Number.NaN
+  }
+  return ms / 86_400_000
 }
 
 /**
@@ -324,6 +336,7 @@ function deriveHourly(historyItems: HistoryItem[], stored?: StoredDictationStats
     return hourly
   }
   historyItems.forEach((item) => {
+    if (!Number.isFinite(item.timestamp)) return
     const hour = new Date(item.timestamp).getHours()
     hourly[hour] += countCharacters(item.text)
   })
@@ -345,15 +358,16 @@ function sumRecentCalendarDays(
   let sessions = 0
   let characters = 0
   let audioMs = 0
-  for (let i = 0; i < rangeDays; i += 1) {
+  const safeRange = Number.isFinite(rangeDays) ? Math.max(0, Math.floor(rangeDays)) : 0
+  for (let i = 0; i < safeRange; i += 1) {
     const entry =
       daily[
         buildDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - endDaysAgo - i))
       ]
     if (!entry) continue
-    sessions += entry.sessions
-    characters += entry.characters
-    audioMs += entry.audioMs
+    sessions += safeNonNeg(entry.sessions)
+    characters += safeNonNeg(entry.characters)
+    audioMs += safeNonNeg(entry.audioMs)
   }
   return { sessions, characters, audioMs }
 }
@@ -490,7 +504,7 @@ function deriveActionSummary(
       pt.translateTokens += tt
       pt.polishTokens += ptk
       pt.explainTokens += etk
-      pt.totalTokens += safeNonNeg(rawDay.totalTokens) || tt + ptk + etk
+      pt.totalTokens += Math.max(safeNonNeg(rawDay.totalTokens), tt + ptk + etk)
       pt.hubCalls += hc
       pt.hubTokens += htk
       pt.actionCharacters += ac
@@ -523,7 +537,8 @@ function deriveActionSummary(
   } else if (actionHistoryItems.length > 0) {
     // stored 缺失（老版本回退 / get_stats 失败）时由动作历史实时聚合
     for (const item of actionHistoryItems) {
-      if (!ACTION_KINDS.includes(item.kind)) continue
+      if (!ACTION_KINDS.includes(item.kind) || !Number.isFinite(item.timestamp)) continue
+      if (!item.original || !item.original.trim()) continue
       const summary = byKind[item.kind]
       const isHub = item.source === 'hub'
       const origChars = countCharacters(item.original)
@@ -692,6 +707,7 @@ export function computeStats(
   const historyDailyMap = new Map<string, number>()
   const fallbackVoiceDaily = new Map<string, { sessions: number; characters: number }>()
   dictationItems.forEach((item) => {
+    if (!Number.isFinite(item.timestamp)) return
     const key = buildDateKey(new Date(item.timestamp))
     const chars = countCharacters(item.text)
     historyDailyMap.set(key, (historyDailyMap.get(key) ?? 0) + chars)
@@ -707,18 +723,34 @@ export function computeStats(
   // 回退口径（仅 stored 缺失时）：上一同宽毫秒窗。
   const prevCutoff = now.getTime() - 2 * rangeDays * 24 * 60 * 60 * 1000
   const prevItems = dictationItems.filter(
-    (item) => item.timestamp >= prevCutoff && item.timestamp < cutoff.getTime(),
+    (item) =>
+      Number.isFinite(item.timestamp) &&
+      item.timestamp >= prevCutoff &&
+      item.timestamp < cutoff.getTime(),
   )
   const dailyCharacters: Record<string, number> = stored
     ? Object.fromEntries(
-        Object.entries(stored.daily).map(([key, day]) => [key, day.characters] as const),
+        Object.entries(stored.daily).map(
+          ([key, day]) => [key, safeNonNeg(day.characters)] as const,
+        ),
       )
     : Object.fromEntries(historyDailyMap)
+  const activeDayKeys = stored
+    ? Object.entries(stored.daily)
+        .filter(
+          ([key, day]) =>
+            Number.isInteger(dayKeyToIndex(key)) &&
+            (safeNonNeg(day.sessions) > 0 || safeNonNeg(day.characters) > 0),
+        )
+        .map(([key]) => key)
+    : [...fallbackVoiceDaily.entries()]
+        .filter(
+          ([key, day]) =>
+            Number.isInteger(dayKeyToIndex(key)) && (day.sessions > 0 || day.characters > 0),
+        )
+        .map(([key]) => key)
   const { peakDayCharacters, peakDayKey } = derivePeak(dailyCharacters)
-  const { streakDays, longestStreak } = deriveStreaks(
-    stored ? Object.keys(stored.daily) : historyDailyMap.keys(),
-    now,
-  )
+  const { streakDays, longestStreak } = deriveStreaks(activeDayKeys, now)
   const { mostActiveWeekday, workdayShare } = deriveWeekdayStats(dailyCharacters)
 
   const recentCharacters = storedRecent
@@ -756,7 +788,7 @@ export function computeStats(
     todaySessions: stored ? (storedToday?.sessions ?? 0) : todayItems.length,
     todayDuration: todayAudioMs,
     todayCharacters,
-    activeDays: stored ? Object.keys(stored.daily).length : historyDailyMap.size,
+    activeDays: activeDayKeys.length,
     peakDayCharacters,
     peakDayKey,
     streakDays,

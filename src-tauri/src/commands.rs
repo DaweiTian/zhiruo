@@ -162,7 +162,16 @@ impl OverlayFrame {
         let monitor_scale = monitor.scale_factor();
         // The window is configured in logical pixels, so its logical size stays
         // constant; convert it to the physical size it has on `monitor`.
-        let window_scale = win.scale_factor().unwrap_or(monitor_scale);
+        let window_scale = {
+            let raw = win.scale_factor().unwrap_or(monitor_scale);
+            if raw.is_finite() && raw > 0.0 {
+                raw
+            } else if monitor_scale.is_finite() && monitor_scale > 0.0 {
+                monitor_scale
+            } else {
+                1.0
+            }
+        };
         let (logical_w, logical_h) = win
             .inner_size()
             .map(|size| {
@@ -1472,35 +1481,43 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
         if let Err(e) = StatsManager::record_add(&final_text, duration_ms) {
             log::warn!("stats record failed: {e}");
         }
-        let _ = HistoryManager::add(final_text.clone(), duration_ms);
-        let mut action_recorded_async = false;
-        // 若本次语音输入触发了润色 / 语音输入后翻译，同步累计统计并写入对应的「润色历史」/「翻译历史」。
+        if let Err(e) = HistoryManager::add(final_text.clone(), duration_ms) {
+            log::warn!("history record failed: {e}");
+        }
+        // 若本次语音输入触发了润色 / 语音输入后翻译，按真实先后串行累计统计并写入对应历史，
+        // 避免并发 spawn 导致时间戳与历史顺序倒置，并统一发送一次 `stats-updated`。
+        let mut sequential_actions: Vec<(
+            crate::history::ActionHistoryKind,
+            crate::history::ActionSource,
+            String,
+            String,
+            Option<String>,
+            llm::LlmUsage,
+        )> = Vec::new();
         if let Some((orig, polished, usage)) = refined_entry {
-            action_recorded_async = true;
-            crate::translate::record_action_success_later(
-                app,
+            sequential_actions.push((
                 crate::history::ActionHistoryKind::Polish,
                 crate::history::ActionSource::Dictation,
                 orig,
                 polished,
                 None,
                 usage,
-            );
+            ));
         }
         if let Some((orig, translated, target_lang, usage)) = translated_entry {
-            action_recorded_async = true;
-            crate::translate::record_action_success_later(
-                app,
+            sequential_actions.push((
                 crate::history::ActionHistoryKind::Translate,
                 crate::history::ActionSource::Dictation,
                 orig,
                 translated,
                 Some(target_lang),
                 usage,
-            );
+            ));
         }
-        if !action_recorded_async {
+        if sequential_actions.is_empty() {
             crate::events::stats_updated(app);
+        } else {
+            crate::translate::record_actions_sequential_later(app, sequential_actions);
         }
         // 注入按 `inject.mode` 分派（设计 2.2）；只写剪贴板或失败时发
         // `inject-fallback` 让 HUD 软提示，失败时文本已尽力留在剪贴板。
@@ -1722,17 +1739,27 @@ pub fn set_config(
     state: State<AppState>,
     config: Value,
 ) -> Result<SetConfigResult, String> {
-    // Keep the previously working accelerators so we can roll back if the new
-    // ones cannot be registered (e.g. the OS rejects a key).
-    let previous_hotkeys = state.config.load().hotkey;
-    let previous_language = state.config.load().app.language;
-    let previous_history_retention_days = state.config.load().history.retention_days;
+    // Keep the previously working settings from a single load snapshot so
+    // concurrent config writes cannot introduce TOCTOU drift between fields.
+    let previous = state.config.load();
+    let previous_hotkeys = previous.hotkey.clone();
+    let previous_language = previous.app.language.clone();
+    let previous_history_retention_days = previous.history.retention_days;
     let merged = state.config.merge(&config)?;
-    // 历史保留天数变化：立即按新天数裁剪语音识别与 AI 动作（翻译/润色/解释）四类历史。
+    // 历史保留天数变化：立即按新天数裁剪语音识别与 AI 动作（翻译/润色/解释）四类历史，
+    // 若有记录被裁剪则广播对应刷新事件通知主窗历史页。
     if merged.history.retention_days != previous_history_retention_days {
         let days = merged.history.retention_days;
-        let _ = HistoryManager::prune_expired(days);
-        let _ = crate::history::ActionHistoryManager::prune_expired(days);
+        match HistoryManager::prune_expired(days) {
+            Ok(true) => crate::events::history_updated(&app),
+            Ok(false) => {}
+            Err(e) => log::warn!("history prune on retention change failed: {e}"),
+        }
+        match crate::history::ActionHistoryManager::prune_expired(days) {
+            Ok(true) => crate::events::all_action_histories_updated(&app),
+            Ok(false) => {}
+            Err(e) => log::warn!("action history prune on retention change failed: {e}"),
+        }
     }
     // Mouse middle-click push-to-talk takes effect immediately: the hook is
     // installed / removed on its own thread (mouse.rs), so this is a cheap,
@@ -1937,42 +1964,66 @@ pub fn set_app_language(
     state: State<AppState>,
     language: String,
 ) -> Result<(), String> {
+    let cleaned: String = language
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(32)
+        .collect();
+    let setting = if cleaned.trim().is_empty() {
+        "system".to_string()
+    } else {
+        cleaned.trim().to_string()
+    };
     {
-        let mut lang = state.language.lock().unwrap();
-        *lang = language.clone();
+        let mut lang = state.language.lock().unwrap_or_else(PoisonError::into_inner);
+        *lang = setting.clone();
     }
-    let _ = state.config.merge(&serde_json::json!({
-        "app": { "language": language }
-    }));
+    state.config.merge(&serde_json::json!({
+        "app": { "language": setting }
+    }))?;
+    let resolved = state
+        .language
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let persisted = state.config.load().app.language;
     let _ = app.emit(
         "app-language-changed",
         serde_json::json!({
-            "setting": state.config.load().app.language,
-            "resolved": state.language.lock().unwrap().clone(),
+            "setting": persisted,
+            "resolved": resolved,
         }),
     );
     Ok(())
 }
 
 #[tauri::command]
-pub fn get_history(state: State<AppState>) -> Vec<crate::history::HistoryItem> {
+pub async fn get_history(state: State<'_, AppState>) -> Result<Vec<crate::history::HistoryItem>, String> {
     let retention_days = state.config.load().history.retention_days;
-    HistoryManager::get_all_with_retention(retention_days)
+    tokio::task::spawn_blocking(move || HistoryManager::get_all_with_retention(retention_days))
+        .await
+        .map_err(|_| "读取语音识别历史任务异常中断。".to_string())
 }
 
 #[tauri::command]
-pub fn get_stats() -> StatsStore {
-    StatsManager::get()
+pub async fn get_stats() -> Result<StatsStore, String> {
+    tokio::task::spawn_blocking(StatsManager::get)
+        .await
+        .map_err(|_| "读取统计数据任务异常中断。".to_string())
 }
 
 #[tauri::command]
-pub fn clear_history() -> Result<(), String> {
-    HistoryManager::clear()
+pub async fn clear_history() -> Result<(), String> {
+    tokio::task::spawn_blocking(HistoryManager::clear)
+        .await
+        .unwrap_or_else(|_| Err("清空语音识别历史任务异常中断。".into()))
 }
 
 #[tauri::command]
-pub fn delete_history_item(id: String) -> Result<bool, String> {
-    HistoryManager::delete(&id)
+pub async fn delete_history_item(id: String) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || HistoryManager::delete(&id))
+        .await
+        .unwrap_or_else(|_| Err("删除语音识别历史任务异常中断。".into()))
 }
 
 /// 读取指定类别（`translate` / `polish` / `explain`）的 AI 动作历史，按当前配置的保留天数裁剪。
@@ -2394,7 +2445,7 @@ pub fn set_overlay_hit_rect(
         // instead of silently pass-through-ing a visible capsule.
         return Err("Invalid capsule hit rect".into());
     }
-    let hwnd = window.hwnd().map(|hwnd| hwnd.0 as isize).unwrap_or(0);
+    let hwnd = crate::windowing::window_hwnd(&window);
     crate::mouse::register_capsule_window(kind, hwnd);
     crate::mouse::set_capsule_hit_rect(kind, hit);
     Ok(())
@@ -2599,8 +2650,7 @@ pub fn run_selection_hub_action(
     action: String,
     target_language: Option<String>,
 ) -> Result<(), String> {
-    crate::hub::run_hub_action(&app, &action, target_language);
-    Ok(())
+    crate::hub::run_hub_action(&app, &action, target_language)
 }
 
 /// 结果浮窗「复制」：把文本写入系统剪贴板（带真实窗口 HWND + 读回校验），
@@ -2637,10 +2687,11 @@ pub async fn close_result_popup(app: AppHandle, job_id: Option<u64>) -> Result<(
     Ok(())
 }
 
-/// 用户点击紧凑处理胶囊的 `×` 取消后台任务（丢弃迟到回调并隐藏浮窗）。
+/// 用户点击紧凑处理胶囊的 `×` 或顶栏后台转圈的取消按钮：
+/// 若浮窗正展示旧结果且后台跑着新任务，仅取消新任务保留旧结果；否则关闭浮窗。
 #[tauri::command]
 pub async fn cancel_result_job(app: AppHandle, job_id: u64) -> Result<(), String> {
-    crate::result_popup::close_result(&app, Some(job_id));
+    crate::result_popup::cancel_job(&app, job_id);
     Ok(())
 }
 

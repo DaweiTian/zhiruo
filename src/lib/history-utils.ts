@@ -47,13 +47,13 @@ export function isHistoryConfigDirty(
  * 其余已知路由原样返回，未知路径回退 `/home`。
  */
 export function normalizeMainRoute(rawHash: string): string {
-  const hash = (rawHash || '').trim()
-  if (!hash || hash === '/' || hash === '/home') return '/home'
-  if (hash === '/settings') return '/settings'
-  if (hash === '/history' || hash === '/history/voice') return '/history'
-  if (hash === '/history/translate') return '/history/translate'
-  if (hash === '/history/polish') return '/history/polish'
-  if (hash === '/history/explain') return '/history/explain'
+  const cleaned = (rawHash || '').trim().split('?')[0].replace(/\/+$/, '')
+  if (!cleaned || cleaned === '/home') return '/home'
+  if (cleaned === '/settings') return '/settings'
+  if (cleaned === '/history' || cleaned === '/history/voice') return '/history'
+  if (cleaned === '/history/translate') return '/history/translate'
+  if (cleaned === '/history/polish') return '/history/polish'
+  if (cleaned === '/history/explain') return '/history/explain'
   return '/home'
 }
 

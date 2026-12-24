@@ -843,14 +843,26 @@ where
 /// invoke / merge 边界归一 `history.retentionDays`：
 /// 接受整数 `0`（永久保留）或 `1..=3650`（天），其余返回 `None`。
 pub fn normalize_history_retention_days(raw: &serde_json::Value) -> Option<u32> {
-    let n = raw.as_u64()?;
-    if n == 0 {
-        Some(0)
-    } else if (1..=u64::from(MAX_HISTORY_RETENTION_DAYS)).contains(&n) {
-        Some(n as u32)
-    } else {
-        None
+    if let Some(n) = raw.as_u64() {
+        if n == 0 {
+            return Some(0);
+        }
+        if (1..=u64::from(MAX_HISTORY_RETENTION_DAYS)).contains(&n) {
+            return Some(n as u32);
+        }
+        return None;
     }
+    // Accept exact integral floats (e.g. JSON `30.0`) without accepting fractions or negatives.
+    if let Some(f) = raw.as_f64() {
+        if f.is_finite()
+            && f.fract() == 0.0
+            && f >= 0.0
+            && f <= f64::from(MAX_HISTORY_RETENTION_DAYS)
+        {
+            return Some(f as u32);
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1439,7 +1451,14 @@ impl ConfigStore {
     /// [`Self::load`] without locking. Only call while holding [`CONFIG_LOCK`].
     fn load_unlocked(&self) -> AppConfig {
         let mut config = match fs::read_to_string(&self.path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    log::warn!("config: store corrupted ({e}); backing up to .bak and using defaults");
+                    let _ = fs::write(self.path.with_extension("json.bak"), &raw);
+                    AppConfig::default()
+                }
+            },
             Err(_) => AppConfig::default(),
         };
         // 0.10.x `hubButton` → 0.11 落点 `hub`：每次加载幂等迁移（见
@@ -1450,13 +1469,23 @@ impl ConfigStore {
 
     /// The config-file write primitive. Not thread-safe on its own: callers
     /// must hold [`CONFIG_LOCK`] (see the module header: every write path
-    /// goes through it).
+    /// goes through it). Uses temp-file + rename so a crash mid-write cannot
+    /// truncate `voice-key-config.json`.
     fn save_unlocked(&self, config: &AppConfig) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let json = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
-        fs::write(&self.path, json).map_err(|e| e.to_string())
+        let tmp = self.path.with_extension("json.tmp");
+        fs::write(&tmp, json).map_err(|e| e.to_string())?;
+        if let Err(first_err) = fs::rename(&tmp, &self.path) {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if let Err(second_err) = fs::rename(&tmp, &self.path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("{second_err} (first attempt: {first_err})"));
+            }
+        }
+        Ok(())
     }
 
     /// Config sent to the renderer never includes plaintext API keys.

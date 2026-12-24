@@ -80,6 +80,7 @@
       "todayToolCalls": "Today's tool uses",
       "todayToolBreakdown": "Tr {{translate}} · Po {{polish}} · Ex {{explain}}",
       "todayTokens": "Today's tokens",
+      "todayHubTokensSub": "Hub {{tokens}} tokens",
       "activeDays": "Active days",
       "activeDaysHint": "Days you dictated",
       "peakDay": "Peak day",
@@ -690,7 +691,18 @@
       "emptyDescNone": "Explanations made through the quick hub are saved here automatically.",
       "clearConfirmTitle": "Clear explanation history",
       "clearConfirm": "Clear all explanation history? Voice recognition, translation, and polish history will not be affected."
-    }
+    },
+    "source": {
+      "hub": "Quick Hub",
+      "hotkey": "Hotkey",
+      "dictation": "Dictation"
+    },
+    "tokens": {
+      "total": "Tokens",
+      "prompt": "Input",
+      "completion": "Output"
+    },
+    "tokenEstimatedHint": "Includes local estimate (provider omitted usage)"
   },
   "hud": {
     "finish": "Finish",
@@ -754,7 +766,8 @@
     "dragHint": "Drag to move · Stays open when unfocused",
     "errorTitle": "Request failed",
     "errorFallback": "Something went wrong. Please try again.",
-    "retryCopyHint": "You can select text manually or try Copy again."
+    "retryCopyHint": "You can select text manually or try Copy again.",
+    "cancelBackground": "Cancel background job (keep current result)"
   },
   "picker": {
     "snippets": "Snippets",

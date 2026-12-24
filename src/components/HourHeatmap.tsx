@@ -20,8 +20,8 @@ function heatClass(value: number, max: number): string {
   const ratio = value / max
   if (ratio <= 0.25) return 'bg-primary/15'
   if (ratio <= 0.5) return 'bg-primary/30'
-  if (ratio <= 0.75) return 'bg-primary/50'
-  return 'bg-primary/80'
+  if (ratio <= 0.75) return 'bg-primary/55'
+  return 'bg-primary/85'
 }
 
 const padHour = (hour: number): string => String(hour).padStart(2, '0')
@@ -115,10 +115,12 @@ export default function HourHeatmap({ hourly, hourlyCalls }: HourHeatmapProps) {
             }`}
           >
             <span
-              className={`pb-0.5 text-[9px] leading-none ${
-                value > 0 && value / max > 0.5
-                  ? 'text-primary-foreground/90'
-                  : 'text-muted-foreground'
+              className={`pb-0.5 font-medium text-[9px] leading-none ${
+                value > 0 && value / max > 0.75
+                  ? 'text-primary-foreground'
+                  : value > 0 && value / max > 0.25
+                    ? 'text-foreground'
+                    : 'text-muted-foreground'
               }`}
             >
               {hour}

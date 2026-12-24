@@ -67,6 +67,7 @@ import {
 import {
   buildClipboardItemKeys,
   resolveSelectedIndex,
+  shouldShowPickerActions,
   type PickerSelection,
 } from '@/lib/picker-selection'
 import { MAX_SNIPPET_LENGTH } from '@/shared/llm-config'
@@ -171,6 +172,10 @@ export function Picker() {
   // 用户手动选择（键盘/鼠标）；null = 用页签首条。仅在新代际打开、切页签或
   // 搜索变更时重置回 null，同代数据更新（过期 / 删除 / 兜底）保留当前选中项。
   const [selection, setSelection] = useState<PickerSelection | null>(null)
+  // 区分「键盘导航选中」与「鼠标悬停选中」：固定/删除动作列仅在鼠标当前悬停
+  // 本行或键盘导航选中本行时显示，避免打开或移出后常驻露出。
+  const [keyboardSelected, setKeyboardSelected] = useState(false)
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null)
   // 仅键盘导航（↑/↓/Home/End）递增，用于把选中项滚进可视区而不被数据刷新误拉回顶部。
   const [scrollTick, setScrollTick] = useState(0)
   // 打开代际（Rust `open_gen`）：变化 = 面板重新弹出，触发卡片弹入（WAAPI）；
@@ -218,6 +223,8 @@ export function Picker() {
 
     insertingRef.current = false
     setSelection(null)
+    setKeyboardSelected(false)
+    setHoveredKey(null)
     setTabAnim(false)
     setSearchOpen(false)
     setQuery('')
@@ -354,12 +361,13 @@ export function Picker() {
   )
 
   const selectAt = useCallback(
-    (index: number) => {
+    (index: number, source: 'keyboard' | 'pointer' = 'pointer') => {
       const item = visibleItems[index]
       if (!item) return
       setSelection((prev) =>
         prev && prev.index === index && prev.key === item.key ? prev : { index, key: item.key },
       )
+      setKeyboardSelected(source === 'keyboard')
     },
     [visibleItems],
   )
@@ -371,6 +379,8 @@ export function Picker() {
       setTabAnim(true)
       setActiveTab(tab)
       setSelection(null)
+      setKeyboardSelected(false)
+      setHoveredKey(null)
       setExpandedKey(null)
       listRef.current?.scrollTo({ top: 0 })
     },
@@ -384,6 +394,7 @@ export function Picker() {
 
   const handleWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
     if (event.deltaX === 0 && event.deltaY === 0) return
+    setHoveredKey(null)
     setExpandedKey((current) => collapseOnWheel(current, event.deltaX, event.deltaY))
   }, [])
 
@@ -491,6 +502,8 @@ export function Picker() {
     setSearchOpen(false)
     setQuery('')
     setSelection(null)
+    setKeyboardSelected(false)
+    setHoveredKey(null)
     setExpandedKey(null)
     listRef.current?.scrollTo({ top: 0 })
   }, [])
@@ -621,25 +634,29 @@ export function Picker() {
       if (visibleItems.length === 0) return
       if (event.key === 'ArrowDown') {
         event.preventDefault()
+        setHoveredKey(null)
         setExpandedKey(null)
-        selectAt(Math.min(selectedIndex + 1, visibleItems.length - 1))
+        selectAt(Math.min(selectedIndex + 1, visibleItems.length - 1), 'keyboard')
         setScrollTick((n) => n + 1)
       } else if (event.key === 'ArrowUp') {
         event.preventDefault()
+        setHoveredKey(null)
         setExpandedKey(null)
-        selectAt(Math.max(selectedIndex - 1, 0))
+        selectAt(Math.max(selectedIndex - 1, 0), 'keyboard')
         setScrollTick((n) => n + 1)
       } else if (event.key === 'Home') {
         if (inSearch) return
         event.preventDefault()
+        setHoveredKey(null)
         setExpandedKey(null)
-        selectAt(0)
+        selectAt(0, 'keyboard')
         setScrollTick((n) => n + 1)
       } else if (event.key === 'End') {
         if (inSearch) return
         event.preventDefault()
+        setHoveredKey(null)
         setExpandedKey(null)
-        selectAt(visibleItems.length - 1)
+        selectAt(visibleItems.length - 1, 'keyboard')
         setScrollTick((n) => n + 1)
       } else if (event.key === 'Enter') {
         event.preventDefault()
@@ -775,6 +792,8 @@ export function Picker() {
                 onChange={(event) => {
                   setQuery(event.target.value)
                   setSelection(null)
+                  setKeyboardSelected(false)
+                  setHoveredKey(null)
                   setExpandedKey(null)
                   listRef.current?.scrollTo({ top: 0 })
                 }}
@@ -792,6 +811,8 @@ export function Picker() {
                   onClick={() => {
                     setQuery('')
                     setSelection(null)
+                    setKeyboardSelected(false)
+                    setHoveredKey(null)
                     setExpandedKey(null)
                     listRef.current?.scrollTo({ top: 0 })
                     searchInputRef.current?.focus()
@@ -833,10 +854,13 @@ export function Picker() {
                   index={index}
                   delayMs={Math.min(index * 28, 280)}
                   selected={index === selectedIndex}
+                  keyboardSelected={keyboardSelected}
+                  hovered={hoveredKey === item.key}
                   expanded={expandedKey === item.key}
                   showTime={activeTab === 'clipboard'}
                   onPin={activeTab === 'clipboard' ? pin : undefined}
                   onSelect={selectAt}
+                  onHoverChange={setHoveredKey}
                   onToggleExpand={toggleExpand}
                   onOverflowChange={handleOverflowChange}
                   onInsert={insert}
@@ -908,10 +932,13 @@ function ItemRow({
   index,
   delayMs,
   selected,
+  keyboardSelected,
+  hovered,
   expanded,
   showTime,
   onPin,
   onSelect,
+  onHoverChange,
   onToggleExpand,
   onOverflowChange,
   onInsert,
@@ -922,10 +949,13 @@ function ItemRow({
   index: number
   delayMs: number
   selected: boolean
+  keyboardSelected: boolean
+  hovered: boolean
   expanded: boolean
   showTime: boolean
   onPin?: (item: FlatItem) => void
-  onSelect: (index: number) => void
+  onSelect: (index: number, source: 'keyboard' | 'pointer') => void
+  onHoverChange: (key: string | null) => void
   onToggleExpand: (key: string) => void
   onOverflowChange: (key: string, overflowing: boolean) => void
   onInsert: (item: FlatItem) => void
@@ -937,6 +967,7 @@ function ItemRow({
   const textRef = useRef<HTMLSpanElement>(null)
   const [overflowing, setOverflowing] = useState(false)
   const [expandedTall, setExpandedTall] = useState(false)
+  const showActions = shouldShowPickerActions(selected, keyboardSelected, hovered)
 
   // 正文溢出检测：挂载 / 文本变更 / 面板宽度或字体变化时测量自然渲染高度。
   // 异步放进 rAF（不在 effect 同步体内 setState，也不在 ResizeObserver 同步回调里写布局），
@@ -995,14 +1026,19 @@ function ItemRow({
       data-collapsed={canCollapse ? collapsed : undefined}
       style={{ animationDelay: `${delayMs}ms` }}
       className={cn(
-        'picker-item-in group flex w-full flex-col overflow-hidden rounded-lg pr-1 text-xs',
+        'picker-item-in group flex w-full cursor-pointer flex-col overflow-hidden rounded-lg pr-1 text-xs',
         'transition-colors duration-150',
         canCollapse && !expanded && 'max-h-[3.5cm]',
         selected
           ? 'bg-primary/15 text-foreground ring-1 ring-primary/35'
           : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground',
       )}
-      onMouseEnter={() => onSelect(index)}
+      onMouseEnter={() => {
+        onHoverChange(item.key)
+        onSelect(index, 'pointer')
+      }}
+      onMouseLeave={() => onHoverChange(null)}
+      onClick={() => onInsert(item)}
     >
       <div className="flex w-full items-start gap-1">
         {/* 双载荷条目：缩略图是独立按钮（以图片插入），主体 = 插文本——嵌套
@@ -1015,7 +1051,10 @@ function ItemRow({
             aria-label={t('picker.insertImage')}
             title={t('picker.insertImage')}
             className="ml-1 mt-1.5 flex h-9 w-12 shrink-0 items-center justify-center overflow-hidden rounded bg-muted ring-1 ring-border/60"
-            onClick={() => onInsertImage(item)}
+            onClick={(event) => {
+              event.stopPropagation()
+              onInsertImage(item)
+            }}
           >
             {item.thumb ? (
               <img
@@ -1031,15 +1070,13 @@ function ItemRow({
             )}
           </button>
         )}
-        {/* 主体点击 = 插入（折叠态与展开态正文中间均同正常条目直接插入）；底部展开/收起按钮独立兄弟节点，不冒泡到插入。 */}
-        <button
-          type="button"
-          tabIndex={-1}
+        {/* 主体区域：点击（含正文、缩略图与空白区）冒泡到整行 onInsert；动作按钮与展开按钮独立阻止冒泡。 */}
+        <div
+          data-item-insert
           className={cn(
             'flex min-w-0 flex-1 gap-2 rounded-md px-2 py-1.5 text-left',
             item.isImage ? 'items-center' : 'items-start',
           )}
-          onClick={() => onInsert(item)}
         >
           {item.isImage && (
             <span className="flex h-9 w-12 shrink-0 items-center justify-center overflow-hidden rounded bg-muted ring-1 ring-border/60">
@@ -1075,7 +1112,7 @@ function ItemRow({
               </span>
             )}
           </span>
-        </button>
+        </div>
         {/* 展开后正文过长时，底部「收起」按钮被挤出 380px 可视区，在右上角补一枚辅助收起入口。 */}
         {showTopCollapse && (
           <button
@@ -1095,14 +1132,15 @@ function ItemRow({
           </button>
         )}
         {/* 动作按钮纵向排列（0.12 用户拍板）：两枚小图标上下叠，少挤正文宽度。
-            hover / 选中时淡入——常显太抢正文。剪贴板条目 = 固定（上）+ 删除（下）；
-            常用词条目 = 取消固定。图片条目不能变文本常用词，只留删除。 */}
+            仅在鼠标悬停本行或键盘导航选中本行时淡入并可点击；其余状态隐藏且
+            pointer-events-none 穿透点击，不拦截条目空白区点击插入。 */}
         <div
+          data-item-actions
           className={cn(
-            'mt-1.5 flex shrink-0 flex-col gap-0.5 opacity-0 transition-opacity duration-150',
-            'group-hover:opacity-100',
-            selected && 'opacity-100',
+            'mt-1.5 flex shrink-0 flex-col gap-0.5 transition-opacity duration-150',
+            showActions ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0',
           )}
+          onClick={(event) => event.stopPropagation()}
         >
           {onPin && !item.isImage && (
             <button
@@ -1111,7 +1149,10 @@ function ItemRow({
               aria-label={t('picker.pin')}
               title={t('picker.pin')}
               className="rounded-md p-0.5 text-muted-foreground/70 transition-colors hover:bg-primary/15 hover:text-primary"
-              onClick={() => onPin(item)}
+              onClick={(event) => {
+                event.stopPropagation()
+                onPin(item)
+              }}
             >
               <Pin className="h-3.5 w-3.5" />
             </button>
@@ -1122,7 +1163,10 @@ function ItemRow({
             aria-label={item.kind === 'clipboard' ? t('picker.delete') : t('picker.unpin')}
             title={item.kind === 'clipboard' ? t('picker.delete') : t('picker.unpin')}
             className="rounded-md p-0.5 text-muted-foreground/70 transition-colors hover:bg-destructive/15 hover:text-destructive"
-            onClick={() => onDelete(item)}
+            onClick={(event) => {
+              event.stopPropagation()
+              onDelete(item)
+            }}
           >
             {item.kind === 'clipboard' ? (
               <Trash2 className="h-3.5 w-3.5" />
@@ -1132,8 +1176,8 @@ function ItemRow({
           </button>
         </div>
       </div>
-      {/* 底栏：左侧相对时间（剪贴板），右侧小巧展开/收起按钮（仅内容超出 3.5cm 时出现）。
-          `min-h-[1.375rem]` 对齐有按钮时的 22px 高度，消除短/长条目切换测量时的底栏高度跳动。 */}
+      {/* 底栏：左侧相对时间（剪贴板），右侧小巧展开/收起按钮（仅内容超出 3.5cm 时出现）；
+          空白区域随整行冒泡触发插入。 */}
       {showStandaloneFooter && (
         <div className="flex min-h-[1.375rem] shrink-0 items-center justify-between gap-2 px-2 pb-1 pt-0.5">
           {showTime && item.timeLabel ? (

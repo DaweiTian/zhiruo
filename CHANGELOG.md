@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [0.24.1](https://github.com/DaweiTian/zhiruo/compare/v0.24.0...v0.24.1) (2026-12-21)
+
+剪贴板快速插入面板条目点击与尾部动作按钮显隐修复。
+
+### Bug Fixes
+
+- **picker:** 修复剪贴板/常用词条目仅点击正文区域才能插入、点击条目空白处无法插入的问题——将点击插入扩展到整行（含正文右侧空白区与底部相对时间底栏空白区），仅缩略图/展开收起/固定/删除按钮独立阻止冒泡 ([Picker.tsx](src/components/Picker.tsx))
+- **picker:** 修复条目尾部「固定 / 删除 / 取消固定」按钮常驻显示且透明态可能拦截点击的问题——仅在鼠标当前悬停本行或键盘导航选中本行时淡入并可点击，其余状态隐藏并置 `pointer-events-none` 穿透点击 ([Picker.tsx](src/components/Picker.tsx), [picker-selection.ts](src/lib/picker-selection.ts))
+
 ## [0.24.0](https://github.com/DaweiTian/zhiruo/compare/v0.23.5...v0.24.0) (2026-12-19)
 
 剪贴板弹窗动效与还焦稳定性修复 + Hub 翻译结果预览确认插入。

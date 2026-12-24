@@ -14,6 +14,20 @@ export interface PickerSelection {
 }
 
 /**
+ * 条目尾部动作按钮（固定 / 删除 / 取消固定）是否应显示并接收点击：
+ * - 仅「鼠标当前悬停本行」或「键盘导航选中本行」时显示；
+ * - 面板刚弹出停留在首行、或鼠标移出后仅剩残留选中态时保持隐藏（且配合
+ *   `pointer-events-none` 绝不拦截点击），避免常驻露出或误点。
+ */
+export function shouldShowPickerActions(
+  isSelected: boolean,
+  keyboardSelected: boolean,
+  isHovered: boolean,
+): boolean {
+  return isHovered || (isSelected && keyboardSelected)
+}
+
+/**
  * 计算当前有效选中下标（0..items.length-1；空列表返回 0）：
  * - `selection === null`（新代际 / 切页签 / 搜索变更）→ 0；
  * - 列表中仍存在 `selection.key` → 跟随其最新下标（不因上方条目过期而错位）；

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { buildClipboardItemKeys, resolveSelectedIndex } from './picker-selection'
+import {
+  buildClipboardItemKeys,
+  resolveSelectedIndex,
+  shouldShowPickerActions,
+} from './picker-selection'
 
 describe('resolveSelectedIndex', () => {
   const items = [{ key: 'a' }, { key: 'b' }, { key: 'c' }, { key: 'd' }]
@@ -63,5 +67,16 @@ describe('buildClipboardItemKeys', () => {
       { timestamp: 100, image: 'hash.png', text: '图片' },
     ])
     expect(new Set(keys).size).toBe(2)
+  })
+})
+
+describe('shouldShowPickerActions', () => {
+  it('shows actions only while hovering the row or when keyboard-selected', () => {
+    expect(shouldShowPickerActions(false, false, false)).toBe(false)
+    expect(shouldShowPickerActions(true, false, false)).toBe(false)
+    expect(shouldShowPickerActions(true, false, true)).toBe(true)
+    expect(shouldShowPickerActions(false, false, true)).toBe(true)
+    expect(shouldShowPickerActions(true, true, false)).toBe(true)
+    expect(shouldShowPickerActions(false, true, false)).toBe(false)
   })
 })

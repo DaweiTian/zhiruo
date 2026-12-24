@@ -235,6 +235,12 @@ export interface InjectConfig {
   streamTyping: boolean
 }
 
+/** 历史记录保留时长配置（`history` 段，四类历史共用）。 */
+export interface HistoryConfig {
+  /** 保留天数：`0` = 永久保留，`1..=3650` = 保留最近 N 天（默认 90 天）。 */
+  retentionDays: number
+}
+
 export interface AppConfig {
   app: AppPreferences
   asr: ASRConfig
@@ -244,6 +250,7 @@ export interface AppConfig {
   mouse?: MouseConfig
   picker?: PickerConfig
   inject?: InjectConfig
+  history?: HistoryConfig
 }
 
 export type LinuxDesktopSession = 'omarchy' | 'hyprland' | 'wayland' | 'x11' | 'other'
@@ -261,13 +268,28 @@ export interface LinuxIntegrationStatus {
   error?: string
 }
 
+export type HistoryKind = 'voice' | 'translate' | 'polish' | 'explain'
+export type ActionHistoryKind = 'translate' | 'polish' | 'explain'
+
 export interface HistoryItem {
   id: string
   text: string
   timestamp: number
   duration?: number
-  /** `selection` = 选区动作替换前的原文快照（可回溯）；缺省 = 语音听写。 */
+  /** `selection` = 旧版选区动作替换前的原文快照（语音识别历史读取已过滤）；缺省 = 语音听写。 */
   source?: string
+}
+
+export interface ActionHistoryItem {
+  id: string
+  kind: ActionHistoryKind
+  timestamp: number
+  /** 输入原文（选中文字）。 */
+  original: string
+  /** 输出结果（译文 / 润色结果 / 解释说明）。 */
+  result: string
+  /** 仅翻译历史携带目标语言。 */
+  targetLanguage?: string
 }
 
 export interface UpdateInfo {

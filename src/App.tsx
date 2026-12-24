@@ -4,12 +4,14 @@ import MainLayout from './layouts/MainLayout'
 import HomePage from './pages/HomePage'
 import SettingsPage from './pages/SettingsPage'
 import HistoryPage from './pages/HistoryPage'
+import ActionHistoryPage from './pages/ActionHistoryPage'
 import { AudioRecorder } from './components/AudioRecorder'
 import { HUD } from './components/HUD'
 import { SessionHUD } from './components/SessionHUD'
 import { Hub } from './components/Hub'
 import { ResultPopup } from './components/ResultPopup'
 import { Picker } from './components/Picker'
+import { normalizeMainRoute } from './lib/history-utils'
 import { resolveWindowKind, type WindowKind } from './shared/window-kind'
 
 function readWindowKind(): WindowKind {
@@ -24,15 +26,13 @@ function readWindowKind(): WindowKind {
 
 function App() {
   const [windowKind] = useState<WindowKind>(() => readWindowKind())
-  const [currentRoute, setCurrentRoute] = useState(() => {
-    const hash = window.location.hash.slice(1) || ''
-    return hash && hash !== '/' ? hash : '/home'
-  })
+  const [currentRoute, setCurrentRoute] = useState(() =>
+    normalizeMainRoute(window.location.hash.slice(1)),
+  )
 
   useEffect(() => {
     const handleHashChange = () => {
-      const hash = window.location.hash.slice(1) || ''
-      setCurrentRoute(hash && hash !== '/' ? hash : '/home')
+      setCurrentRoute(normalizeMainRoute(window.location.hash.slice(1)))
     }
     window.addEventListener('hashchange', handleHashChange)
     return () => window.removeEventListener('hashchange', handleHashChange)
@@ -77,16 +77,18 @@ function App() {
         return <SettingsPage />
       case '/history':
         return <HistoryPage />
+      case '/history/translate':
+        return <ActionHistoryPage key="translate" kind="translate" />
+      case '/history/polish':
+        return <ActionHistoryPage key="polish" kind="polish" />
+      case '/history/explain':
+        return <ActionHistoryPage key="explain" kind="explain" />
       default:
         return <HomePage />
     }
   }
 
-  // Main window: default route is the main interface (home); settings /
-  // history are reached via hash (tray menu, hotkey, sidebar).
-  const route =
-    currentRoute === '/settings' ? '/settings' : currentRoute === '/history' ? '/history' : '/home'
-  return <MainLayout currentRoute={route}>{getPage()}</MainLayout>
+  return <MainLayout currentRoute={currentRoute}>{getPage()}</MainLayout>
 }
 
 export default App

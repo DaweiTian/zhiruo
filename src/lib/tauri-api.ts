@@ -5,6 +5,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type {
+  ActionHistoryItem,
+  ActionHistoryKind,
   AppConfig,
   HistoryItem,
   LanguageSnapshot,
@@ -205,10 +207,17 @@ export const tauriApi = {
   getSessionStatus: () => invoke<string>('get_session_status'),
   cancelSession: () => invoke<void>('cancel_session'),
 
-  // history
+  // history (voice recognition + translate / polish / explain)
   getHistory: () => invoke<HistoryItem[]>('get_history'),
   clearHistory: () => invoke<void>('clear_history'),
   deleteHistoryItem: (id: string) => invoke<boolean>('delete_history_item', { id }),
+  getActionHistory: (kind: ActionHistoryKind) =>
+    invoke<ActionHistoryItem[]>('get_action_history', { kind }),
+  clearActionHistory: (kind: ActionHistoryKind) => invoke<void>('clear_action_history', { kind }),
+  deleteActionHistoryItem: (kind: ActionHistoryKind, id: string) =>
+    invoke<boolean>('delete_action_history_item', { kind, id }),
+  onActionHistoryUpdated: (cb: (payload: { kind?: string }) => void): Unsub =>
+    listenAsync('action-history-updated', cb),
 
   // lifetime stats (independent store; history deletion/pruning never resets it)
   getStats: () => invoke<StoredDictationStats>('get_stats'),

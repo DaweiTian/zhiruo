@@ -1,10 +1,13 @@
 import { ReactNode, useCallback, useState } from 'react'
 import {
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Home,
+  Languages,
+  Mic,
   Settings,
-  History,
+  Sparkles,
   Rocket,
   Leaf,
   Briefcase,
@@ -64,11 +67,53 @@ export default function MainLayout({ children, currentRoute }: MainLayoutProps) 
     })
   }, [])
 
-  const navItems = [
+  const primaryNavItems = [
     { path: '/home', label: t('nav.home'), icon: Home },
     { path: '/settings', label: t('nav.settings'), icon: Settings },
-    { path: '/history', label: t('nav.history'), icon: History },
   ]
+
+  const historyNavItems = [
+    { path: '/history', label: t('nav.history'), icon: Mic },
+    { path: '/history/translate', label: t('nav.historyTranslate'), icon: Languages },
+    { path: '/history/polish', label: t('nav.historyPolish'), icon: Sparkles },
+    { path: '/history/explain', label: t('nav.historyExplain'), icon: BookOpen },
+  ]
+
+  const isRouteActive = (itemPath: string): boolean => {
+    const normalized = currentRoute === '' || currentRoute === '/' ? '/home' : currentRoute
+    if (itemPath === '/history') {
+      return normalized === '/history' || normalized === '/history/voice'
+    }
+    return normalized === itemPath
+  }
+
+  const renderNavButton = (item: { path: string; label: string; icon: LucideIcon }) => {
+    const Icon = item.icon
+    const isActive = isRouteActive(item.path)
+    return (
+      <button
+        key={item.path}
+        type="button"
+        onClick={() => navigate(item.path)}
+        aria-label={item.label}
+        title={item.label}
+        aria-current={isActive ? 'page' : undefined}
+        className={cn(
+          'no-drag relative flex cursor-pointer items-center rounded-[10px] transition-colors',
+          collapsed ? 'h-10 w-10 justify-center p-0' : 'gap-3 px-3 py-2 text-[13.5px] font-medium',
+          isActive
+            ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+            : 'text-sidebar-foreground/70 hover:bg-accent hover:text-sidebar-foreground',
+        )}
+      >
+        {!collapsed && isActive && (
+          <span className="absolute -left-3.5 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-primary" />
+        )}
+        <Icon className={cn('opacity-90', collapsed ? 'h-5 w-5' : 'h-[18px] w-[18px]')} />
+        {!collapsed && <span className="truncate">{item.label}</span>}
+      </button>
+    )
+  }
 
   return (
     <div className="flex h-screen flex-col bg-sidebar">
@@ -94,40 +139,18 @@ export default function MainLayout({ children, currentRoute }: MainLayoutProps) 
                   collapsed ? 'items-center gap-2' : 'items-stretch gap-1',
                 )}
               >
-                {navItems.map((item) => {
-                  const Icon = item.icon
-                  const isActive =
-                    currentRoute === item.path ||
-                    (currentRoute === '/' && item.path === '/home') ||
-                    (currentRoute === '' && item.path === '/home')
-                  return (
-                    <button
-                      key={item.path}
-                      type="button"
-                      onClick={() => navigate(item.path)}
-                      aria-label={item.label}
-                      title={item.label}
-                      aria-current={isActive ? 'page' : undefined}
-                      className={cn(
-                        'no-drag relative flex cursor-pointer items-center rounded-[10px] transition-colors',
-                        collapsed
-                          ? 'h-10 w-10 justify-center p-0'
-                          : 'gap-3 px-3 py-2 text-[13.5px] font-medium',
-                        isActive
-                          ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-                          : 'text-sidebar-foreground/70 hover:bg-accent hover:text-sidebar-foreground',
-                      )}
-                    >
-                      {!collapsed && isActive && (
-                        <span className="absolute -left-3.5 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-primary" />
-                      )}
-                      <Icon
-                        className={cn('opacity-90', collapsed ? 'h-5 w-5' : 'h-[18px] w-[18px]')}
-                      />
-                      {!collapsed && <span className="truncate">{item.label}</span>}
-                    </button>
-                  )
-                })}
+                {primaryNavItems.map(renderNavButton)}
+
+                {/* 历史记录分组：语音识别历史 / 翻译历史 / 润色历史 / 解释说明历史 */}
+                {collapsed ? (
+                  <div className="my-1 h-px w-7 bg-sidebar-border/70" aria-hidden="true" />
+                ) : (
+                  <div className="mt-3.5 mb-0.5 px-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-foreground/45">
+                    {t('nav.historyGroup')}
+                  </div>
+                )}
+
+                {historyNavItems.map(renderNavButton)}
               </nav>
 
               <div className="flex-1" />

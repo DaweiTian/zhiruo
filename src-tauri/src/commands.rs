@@ -1371,6 +1371,9 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
     // say so — otherwise the user reads "success" and assumes the feature is
     // broken. Last failure wins (inject runs last and is the most severe).
     let mut fallback_note: Option<&'static str> = None;
+    // 语音听写链路中实际成功产出的润色 / 语音翻译记录，待通过会话归属校验后统一入史。
+    let mut refined_entry: Option<(String, String)> = None;
+    let mut translated_entry: Option<(String, String, String)> = None;
 
     // Optional refine / translate via LLM
     if !final_text.trim().is_empty() && config.llm_refine.enabled {
@@ -1382,8 +1385,12 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
                 "transcript": final_text,
             }),
         );
-        match llm::refine_text(&final_text, &config.llm_refine, &config.asr.hotwords).await {
-            Ok(processed) if !processed.trim().is_empty() => final_text = processed,
+        let before_refine = final_text.clone();
+        match llm::refine_text(&before_refine, &config.llm_refine, &config.asr.hotwords).await {
+            Ok(processed) if !processed.trim().is_empty() => {
+                refined_entry = Some((before_refine, processed.clone()));
+                final_text = processed;
+            }
             Ok(_) => {}
             Err(e) => {
                 log::warn!("refine failed, using raw transcript: {e}");
@@ -1404,14 +1411,22 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
                 "transcript": final_text,
             }),
         );
+        let before_translate = final_text.clone();
+        let resolved_lang = crate::translate::resolve_target_language(
+            app,
+            Some(&config.translation.target_language),
+        );
         match llm::translate_text(
-            &final_text,
-            &config.translation.target_language,
+            &before_translate,
+            &resolved_lang,
             &config.llm_refine,
         )
         .await
         {
-            Ok(translated) if !translated.trim().is_empty() => final_text = translated,
+            Ok(translated) if !translated.trim().is_empty() => {
+                translated_entry = Some((before_translate, translated.clone(), resolved_lang));
+                final_text = translated;
+            }
             Ok(_) => {}
             Err(e) => {
                 log::warn!("translate failed, using untranslated text: {e}");
@@ -1460,6 +1475,25 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
             log::warn!("stats record failed: {e}");
         }
         let _ = HistoryManager::add(final_text.clone(), duration_ms);
+        // 若本次语音输入触发了润色 / 语音输入后翻译，同步写入对应的「润色历史」/「翻译历史」。
+        if let Some((orig, polished)) = refined_entry {
+            crate::translate::record_action_history_later(
+                app,
+                crate::history::ActionHistoryKind::Polish,
+                orig,
+                polished,
+                None,
+            );
+        }
+        if let Some((orig, translated, target_lang)) = translated_entry {
+            crate::translate::record_action_history_later(
+                app,
+                crate::history::ActionHistoryKind::Translate,
+                orig,
+                translated,
+                Some(target_lang),
+            );
+        }
         // 注入按 `inject.mode` 分派（设计 2.2）；只写剪贴板或失败时发
         // `inject-fallback` 让 HUD 软提示，失败时文本已尽力留在剪贴板。
         // 流式打字机已把内容打进焦点时只做终稿差分收尾，不再整体注入。
@@ -1684,7 +1718,14 @@ pub fn set_config(
     // ones cannot be registered (e.g. the OS rejects a key).
     let previous_hotkeys = state.config.load().hotkey;
     let previous_language = state.config.load().app.language;
+    let previous_history_retention_days = state.config.load().history.retention_days;
     let merged = state.config.merge(&config)?;
+    // 历史保留天数变化：立即按新天数裁剪语音识别与 AI 动作（翻译/润色/解释）四类历史。
+    if merged.history.retention_days != previous_history_retention_days {
+        let days = merged.history.retention_days;
+        let _ = HistoryManager::prune_expired(days);
+        let _ = crate::history::ActionHistoryManager::prune_expired(days);
+    }
     // Mouse middle-click push-to-talk takes effect immediately: the hook is
     // installed / removed on its own thread (mouse.rs), so this is a cheap,
     // thread-safe toggle rather than a rebind with rollback semantics.
@@ -1906,8 +1947,9 @@ pub fn set_app_language(
 }
 
 #[tauri::command]
-pub fn get_history() -> Vec<crate::history::HistoryItem> {
-    HistoryManager::get_all()
+pub fn get_history(state: State<AppState>) -> Vec<crate::history::HistoryItem> {
+    let retention_days = state.config.load().history.retention_days;
+    HistoryManager::get_all_with_retention(retention_days)
 }
 
 #[tauri::command]
@@ -1923,6 +1965,39 @@ pub fn clear_history() -> Result<(), String> {
 #[tauri::command]
 pub fn delete_history_item(id: String) -> Result<bool, String> {
     HistoryManager::delete(&id)
+}
+
+/// 读取指定类别（`translate` / `polish` / `explain`）的 AI 动作历史，按当前配置的保留天数裁剪。
+#[tauri::command]
+pub async fn get_action_history(
+    state: State<'_, AppState>,
+    kind: String,
+) -> Result<Vec<crate::history::ActionHistoryItem>, String> {
+    let kind = crate::history::ActionHistoryKind::parse(&kind)?;
+    let retention_days = state.config.load().history.retention_days;
+    tokio::task::spawn_blocking(move || {
+        crate::history::ActionHistoryManager::get_by_kind(kind, retention_days)
+    })
+    .await
+    .unwrap_or_else(|_| Err("读取历史记录任务异常中断。".into()))
+}
+
+/// 删除指定类别下的单条 AI 动作历史。
+#[tauri::command]
+pub async fn delete_action_history_item(kind: String, id: String) -> Result<bool, String> {
+    let kind = crate::history::ActionHistoryKind::parse(&kind)?;
+    tokio::task::spawn_blocking(move || crate::history::ActionHistoryManager::delete(kind, &id))
+        .await
+        .unwrap_or_else(|_| Err("删除历史记录任务异常中断。".into()))
+}
+
+/// 清空指定类别的 AI 动作历史（绝不影响其他类别）。
+#[tauri::command]
+pub async fn clear_action_history(kind: String) -> Result<(), String> {
+    let kind = crate::history::ActionHistoryKind::parse(&kind)?;
+    tokio::task::spawn_blocking(move || crate::history::ActionHistoryManager::clear_kind(kind))
+        .await
+        .unwrap_or_else(|_| Err("清空历史记录任务异常中断。".into()))
 }
 
 #[tauri::command]

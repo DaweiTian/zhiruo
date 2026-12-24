@@ -454,9 +454,17 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   `error` → main，`inject-fallback` / `capsule-hint`（任意文案软提示：缺 Key、
   热键回退）→ overlay，`hint`（引导性提示 toast，如「请在其他应用中按住说话」）
   → main，`picker-update` / `picker-closing` → picker，`hub-update` → hub，
-  `result-update` → result，录音器控制 / `config-updated` → background；
+  `result-update` → result，`action-history-updated` → main，录音器控制 / `config-updated` → background + main；
   `app-language-changed` 保持广播（各窗换语言，载荷 `{setting, resolved}`，Rust
   侧语言快照形状见 `get_app_language`）。
+- `src/history.rs` - 双轨历史持久化与统一保留天数管理：① 语音识别历史 `HistoryManager`
+  （`voice-key-history.json`，按 `history.retentionDays` 动态裁剪并过滤旧版 `source: "selection"`
+  选区快照，`load_raw()` 保持供 `stats.rs` 回填）；② AI 动作历史 `ActionHistoryManager`
+  （`voice-key-action-history.json`，独立记录翻译 / 润色改写 / 解释说明三类原文与结果，
+  翻译含目标语言，来源覆盖快捷 Hub、选区翻译快捷键与语音输入润色/翻译，支持按类别查询、
+  单条删除与按类别独立清空，加入 `STRICT_DATA_FILES` 随存储根迁移）。
+  四类历史共用 `config.history.retention_days`（`0` = 永久保留，`1..=3650` = 保留最近 N 天，默认 90），
+  修改设置时立即裁剪过期记录。
 - `src/translate.rs` - **选区动作编排**（翻译快捷键与选区 hub 共用；历史蓝本为原
   Electron 时代 `translator.ts`，electron/ 已清理）：剪贴板快照 → 模拟 Ctrl+C +
   哨兵写入/超时轮询读取判定选区 → LLM 处理（[`SelectionAction`]：翻译 /

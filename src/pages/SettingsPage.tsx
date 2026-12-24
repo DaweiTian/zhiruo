@@ -1,5 +1,6 @@
 import { ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import {
+  BookOpen,
   CheckCircle2,
   XCircle,
   AlertTriangle,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   Cloud,
   HardDrive,
+  History,
   Languages,
   Monitor,
   KeyRound,
@@ -24,15 +26,24 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { type LanguageSetting } from '@/shared/i18n'
 import {
+  DEFAULT_HISTORY_RETENTION_DAYS,
   LOG_FILE_MAX_SIZE_MB,
   LOG_RETENTION_DAYS,
   LLM_PROVIDERS,
+  MAX_HISTORY_RETENTION_DAYS,
   MICROPHONE_INPUT,
   STORED_SECRET_PLACEHOLDER,
   TRANSLATION,
   TARGET_LANGUAGES,
 } from '@/shared/constants'
 import { normalizeRefineBaseUrl } from '@/shared/refine-url'
+import {
+  CUSTOM_RETENTION_SELECT_VALUE,
+  isHistoryConfigDirty,
+  isHistoryRetentionPreset,
+  normalizeHistoryConfig,
+  normalizeHistoryRetentionDays,
+} from '@/lib/history-utils'
 import {
   CLOUD_ASR_DIALECTS,
   CLOUD_ASR_PRESETS,
@@ -225,6 +236,9 @@ function mergeConfigPatch(config: AppConfig, patch: Partial<AppConfig>): AppConf
       ? normalizePickerConfig({ ...config.picker, ...patch.picker })
       : config.picker,
     inject: patch.inject ? { ...config.inject, ...patch.inject } : config.inject,
+    history: patch.history
+      ? normalizeHistoryConfig({ ...config.history, ...patch.history })
+      : normalizeHistoryConfig(config.history),
   }
 }
 
@@ -377,6 +391,7 @@ export default function SettingsPage() {
     mouse: { middleClickPtt: false },
     picker: normalizePickerConfig(),
     inject: normalizeInjectConfig(),
+    history: normalizeHistoryConfig(),
   })
 
   const [originalConfig, setOriginalConfig] = useState<AppConfig | null>(null)
@@ -385,6 +400,9 @@ export default function SettingsPage() {
   const [saveStatus, setSaveStatus] = useState<SaveStatus>(null)
   const [logDialogOpen, setLogDialogOpen] = useState(false)
   const [changelogOpen, setChangelogOpen] = useState(false)
+  const [customRetentionActive, setCustomRetentionActive] = useState(false)
+  const [customRetentionDraft, setCustomRetentionDraft] = useState('')
+  const [customRetentionError, setCustomRetentionError] = useState(false)
   const [testingRefine, setTestingRefine] = useState(false)
   const [refineTestStatus, setRefineTestStatus] = useState<TestStatus>(null)
   const [connectingTokenDance, setConnectingTokenDance] = useState(false)
@@ -446,6 +464,15 @@ export default function SettingsPage() {
         refineConnectionValidationCacheRef.current.clear()
         setConfig(normalizedConfig)
         setOriginalConfig(normalizedConfig)
+        const loadedRetentionDays = normalizeHistoryConfig(normalizedConfig.history).retentionDays
+        if (!isHistoryRetentionPreset(loadedRetentionDays)) {
+          setCustomRetentionActive(true)
+          setCustomRetentionDraft(String(loadedRetentionDays))
+        } else {
+          setCustomRetentionActive(false)
+          setCustomRetentionDraft('')
+        }
+        setCustomRetentionError(false)
       } catch (error) {
         console.error('Failed to load config:', error)
       } finally {
@@ -704,6 +731,7 @@ export default function SettingsPage() {
     const mouseDirty = isMouseConfigDirty(currentConfig.mouse, currentOriginalConfig.mouse)
     const pickerDirty = isPickerConfigDirty(currentConfig.picker, currentOriginalConfig.picker)
     const injectDirty = isInjectConfigDirty(currentConfig.inject, currentOriginalConfig.inject)
+    const historyDirty = isHistoryConfigDirty(currentConfig.history, currentOriginalConfig.history)
     const refineError = refineDirty ? getRefineErrorMessage(normalizedRefineConfig) : null
     const hotkeyError = hotkeyDirty ? getHotkeyErrorMessage(currentConfig.hotkey) : null
 
@@ -744,6 +772,10 @@ export default function SettingsPage() {
 
     if (injectDirty) {
       patch.inject = normalizeInjectConfig(currentConfig.inject)
+    }
+
+    if (historyDirty) {
+      patch.history = normalizeHistoryConfig(currentConfig.history)
     }
 
     const invalidMessage = hotkeyError ?? refineError
@@ -840,7 +872,8 @@ export default function SettingsPage() {
       isTranslationConfigDirty(config.translation, originalConfig.translation) ||
       isMouseConfigDirty(config.mouse, originalConfig.mouse) ||
       isPickerConfigDirty(config.picker, originalConfig.picker) ||
-      isInjectConfigDirty(config.inject, originalConfig.inject)
+      isInjectConfigDirty(config.inject, originalConfig.inject) ||
+      isHistoryConfigDirty(config.history, originalConfig.history)
 
     if (!hasPendingChanges) return
 
@@ -3151,6 +3184,158 @@ export default function SettingsPage() {
                 {t('settings.viewLogs')}
               </Button>
             </div>
+          </SectionCard>
+
+          {/* 历史记录保留时长 */}
+          <SectionCard
+            icon={<History className="h-[18px] w-[18px]" />}
+            title={t('settings.history.title')}
+            desc={t('settings.history.desc')}
+          >
+            {(() => {
+              const retentionDays = normalizeHistoryConfig(config.history).retentionDays
+              const isPreset = isHistoryRetentionPreset(retentionDays)
+              const selectValue =
+                customRetentionActive || !isPreset
+                  ? CUSTOM_RETENTION_SELECT_VALUE
+                  : String(retentionDays)
+              const scopes = [
+                { key: 'voice', icon: Mic, label: t('settings.history.scopeVoice') },
+                { key: 'translate', icon: Languages, label: t('settings.history.scopeTranslate') },
+                { key: 'polish', icon: Sparkles, label: t('settings.history.scopePolish') },
+                { key: 'explain', icon: BookOpen, label: t('settings.history.scopeExplain') },
+              ]
+              return (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {scopes.map(({ key, icon: ScopeIcon, label }) => (
+                      <span
+                        key={key}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1 text-[11.5px] font-medium text-foreground/85"
+                      >
+                        <ScopeIcon className="h-3.5 w-3.5 text-primary/80" />
+                        {label}
+                      </span>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="min-w-0 max-w-[460px]">
+                      <Label
+                        htmlFor="history-retention-days"
+                        className="text-xs font-medium text-foreground"
+                      >
+                        {t('settings.history.retentionLabel')}
+                      </Label>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                        {t('settings.history.retentionHelp')}
+                      </p>
+                    </div>
+                    <Select
+                      value={selectValue}
+                      disabled={isConfigLoading}
+                      onValueChange={(value) => {
+                        if (value === CUSTOM_RETENTION_SELECT_VALUE) {
+                          const initialCustom =
+                            retentionDays > 0 ? retentionDays : DEFAULT_HISTORY_RETENTION_DAYS
+                          setCustomRetentionActive(true)
+                          setCustomRetentionDraft(String(initialCustom))
+                          setCustomRetentionError(false)
+                          return
+                        }
+                        const parsed = Number.parseInt(value, 10)
+                        if (
+                          !Number.isFinite(parsed) ||
+                          parsed < 0 ||
+                          parsed > MAX_HISTORY_RETENTION_DAYS
+                        ) {
+                          return
+                        }
+                        setCustomRetentionActive(false)
+                        setCustomRetentionDraft('')
+                        setCustomRetentionError(false)
+                        setConfig((prev) => ({
+                          ...prev,
+                          history: { retentionDays: normalizeHistoryRetentionDays(parsed) },
+                        }))
+                      }}
+                    >
+                      <SelectTrigger id="history-retention-days" className="no-drag h-9 w-[168px]">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="7">{t('settings.history.days7')}</SelectItem>
+                        <SelectItem value="14">{t('settings.history.days14')}</SelectItem>
+                        <SelectItem value="30">{t('settings.history.days30')}</SelectItem>
+                        <SelectItem value="90">{t('settings.history.days90')}</SelectItem>
+                        <SelectItem value="180">{t('settings.history.days180')}</SelectItem>
+                        <SelectItem value="365">{t('settings.history.days365')}</SelectItem>
+                        <SelectItem value="0">{t('settings.history.forever')}</SelectItem>
+                        <SelectItem value={CUSTOM_RETENTION_SELECT_VALUE}>
+                          {t('settings.history.customOption')}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {selectValue === CUSTOM_RETENTION_SELECT_VALUE && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-secondary/35 px-3.5 py-2.5">
+                      <Label
+                        htmlFor="history-retention-custom-days"
+                        className="text-xs font-medium text-foreground"
+                      >
+                        {t('settings.history.customOption')}
+                      </Label>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="history-retention-custom-days"
+                          type="number"
+                          min={1}
+                          max={MAX_HISTORY_RETENTION_DAYS}
+                          step={1}
+                          inputMode="numeric"
+                          className="no-drag h-8 w-24 text-right tabular-nums"
+                          value={customRetentionDraft}
+                          onChange={(event) => {
+                            const raw = event.target.value
+                            setCustomRetentionDraft(raw)
+                            const trimmed = raw.trim()
+                            if (!/^\d+$/.test(trimmed)) {
+                              setCustomRetentionError(true)
+                              return
+                            }
+                            const parsed = Number.parseInt(trimmed, 10)
+                            if (
+                              !Number.isFinite(parsed) ||
+                              parsed < 1 ||
+                              parsed > MAX_HISTORY_RETENTION_DAYS
+                            ) {
+                              setCustomRetentionError(true)
+                              return
+                            }
+                            setCustomRetentionError(false)
+                            setConfig((prev) => ({
+                              ...prev,
+                              history: { retentionDays: parsed },
+                            }))
+                          }}
+                        />
+                        <span className="text-xs text-muted-foreground">
+                          {t('settings.history.customUnit')}
+                        </span>
+                      </div>
+                      {customRetentionError && (
+                        <p className="w-full text-xs text-destructive">
+                          {t('settings.history.customInvalid', {
+                            max: MAX_HISTORY_RETENTION_DAYS,
+                          })}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
           </SectionCard>
 
           {/* 存储位置 */}

@@ -14,8 +14,10 @@
 //! - `hint` → main (non-error guidance toast)
 //! - `picker-update` / `picker-closing` → picker (data push + fade-out trigger)
 //! - `hub-update` → hub (contains selection preview + LLM results)
+//! - `result-update` → result（后台处理胶囊与翻译/润色/解释结果卡片）
+//! - `action-history-updated` → main（AI 动作历史写入后通知对应历史页实时刷新）
 //! - `start-recording` / `stop-recording` / `streaming-final` → background
-//! - `config-updated` → background (masked config, mic hot-reload)
+//! - `config-updated` → background + main（脱敏配置，录音窗麦克风热更新 + 主窗历史保留天数同步）
 //! - `app-language-changed` stays a broadcast: every window retranslates
 //!   (`main.tsx`) and the payload is only a language snapshot.
 
@@ -123,7 +125,21 @@ pub(crate) fn recorder_event<R: Runtime, S: Serialize>(
     let _ = app.emit_to(BACKGROUND_WINDOW_LABEL, event, payload);
 }
 
-/// 配置快照（已脱敏）：录音窗（麦克风设备热更新）。
+/// 配置快照（已脱敏）：录音窗（麦克风设备热更新）与主窗（历史保留天数等即时同步）。
 pub(crate) fn config_updated<R: Runtime, S: Serialize>(app: &AppHandle<R>, payload: &S) {
-    let _ = app.emit_to(BACKGROUND_WINDOW_LABEL, "config-updated", payload);
+    to_all(
+        app,
+        &[BACKGROUND_WINDOW_LABEL, MAIN_WINDOW_LABEL],
+        "config-updated",
+        payload,
+    );
+}
+
+/// AI 动作历史更新通知（翻译 / 润色 / 解释说明写入新记录后通知主窗对应历史页实时刷新）。
+pub(crate) fn action_history_updated<R: Runtime>(app: &AppHandle<R>, kind: &str) {
+    let _ = app.emit_to(
+        MAIN_WINDOW_LABEL,
+        "action-history-updated",
+        serde_json::json!({ "kind": kind }),
+    );
 }

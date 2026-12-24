@@ -203,13 +203,17 @@ export default function HomePage() {
       }
     }
     loadData()
-    // Refresh stats whenever a transcription completes (event emitted by Rust).
-    const unsub = window.electronAPI.onTranscription(() => {
+    // Refresh stats whenever a transcription completes or history retention config updates.
+    const unsubTranscription = window.electronAPI.onTranscription(() => {
+      loadData(false)
+    })
+    const unsubConfig = window.electronAPI.onConfigUpdated(() => {
       loadData(false)
     })
     return () => {
       active = false
-      unsub()
+      unsubTranscription()
+      unsubConfig()
     }
   }, [t])
 

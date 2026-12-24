@@ -63,7 +63,6 @@ pub(crate) struct StagedInsert {
     pub(crate) original: String,
     pub(crate) output: String,
     pub(crate) prev_foreground: isize,
-    pub(crate) original_recorded: bool,
 }
 
 struct ResultSession {
@@ -435,6 +434,7 @@ pub(crate) fn spawn_background_action<R: Runtime>(
         };
 
         // 若用户已取消、已关闭或已发起更新任务，静默丢弃迟到结果。
+        let mut recorded_action_output: Option<(String, Option<String>)> = None;
         let (payload, keep_user_pos) = {
             let mut session = lock_session();
             if session.job_id != job_id {
@@ -442,7 +442,9 @@ pub(crate) fn spawn_background_action<R: Runtime>(
             }
             session.processing_in_background = false;
             session.action = action_id(action).to_string();
-            session.target_language = target_language.clone();
+            let resolved_target = (action == SelectionAction::Translate)
+                .then(|| translate::resolve_target_language(&app, target_language.as_deref()));
+            session.target_language = resolved_target.clone();
             session.original = original.clone();
             session.message.clear();
             session.note.clear();
@@ -451,6 +453,7 @@ pub(crate) fn spawn_background_action<R: Runtime>(
                 Ok(output) => {
                     session.phase = ResultPhase::Ready;
                     session.content = output.clone();
+                    recorded_action_output = Some((output.clone(), resolved_target.clone()));
                     if can_insert_for(action) {
                         session.staged_insert = Some(StagedInsert {
                             job_id,
@@ -458,7 +461,6 @@ pub(crate) fn spawn_background_action<R: Runtime>(
                             original: original.clone(),
                             output,
                             prev_foreground: external_fg,
-                            original_recorded: false,
                         });
                     } else {
                         session.staged_insert = None;
@@ -473,6 +475,17 @@ pub(crate) fn spawn_background_action<R: Runtime>(
             }
             (build_payload(&session), session.user_moved)
         };
+
+        // 翻译 / 润色改写 / 解释说明成功产出结果后写入对应 AI 动作历史，并通知主窗实时刷新。
+        if let Some((output_for_history, lang_for_history)) = recorded_action_output {
+            translate::record_action_history_later(
+                &app,
+                action.history_kind(),
+                original.clone(),
+                output_for_history,
+                lang_for_history,
+            );
+        }
 
         let saved_anchor = *LAST_ANCHOR.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(window) = crate::windowing::ensure_result_window(&app) {
@@ -537,7 +550,8 @@ pub(crate) fn show_replace_fallback<R: Runtime>(
         session.phase = ResultPhase::Ready;
         session.job_id = job_id;
         session.action = action_id(action).to_string();
-        session.target_language = None;
+        session.target_language = (action == SelectionAction::Translate)
+            .then(|| translate::resolve_target_language(app, None));
         session.original = original.clone();
         session.content = output.clone();
         session.message.clear();
@@ -552,7 +566,6 @@ pub(crate) fn show_replace_fallback<R: Runtime>(
             original,
             output,
             prev_foreground,
-            original_recorded: false,
         });
         build_payload(&session)
     };
@@ -644,9 +657,8 @@ pub async fn insert_result<R: Runtime>(
     let original = staged.original.clone();
     let output = staged.output.clone();
     let prev_foreground = staged.prev_foreground;
-    let mut original_recorded = staged.original_recorded;
 
-    let restore_slot = |original: String, output: String, recorded: bool| {
+    let restore_slot = |original: String, output: String| {
         let mut session = lock_session();
         if session.job_id == job_id {
             session.staged_insert = Some(StagedInsert {
@@ -655,7 +667,6 @@ pub async fn insert_result<R: Runtime>(
                 original,
                 output,
                 prev_foreground,
-                original_recorded: recorded,
             });
         }
     };
@@ -676,7 +687,7 @@ pub async fn insert_result<R: Runtime>(
 
     // 2. 还焦守卫：本结果浮窗可聚焦，点「插入」后焦点多半在浮窗自身——必须先切回目标应用再注入！
     let Some(window) = app.get_webview_window(RESULT_WINDOW_LABEL) else {
-        restore_slot(original, output, original_recorded);
+        restore_slot(original, output);
         return Err("结果浮窗不可用。".into());
     };
     let result_hwnd = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
@@ -685,7 +696,7 @@ pub async fn insert_result<R: Runtime>(
 
     if focus_is_on_result {
         if prev_foreground == 0 || is_own_window(app, prev_foreground) {
-            restore_slot(original, output, original_recorded);
+            restore_slot(original, output);
             if clip_ok {
                 return Ok("copiedOnly".into());
             }
@@ -697,7 +708,7 @@ pub async fn insert_result<R: Runtime>(
         .await
         .unwrap_or(false);
         if !restored {
-            restore_slot(original, output, original_recorded);
+            restore_slot(original, output);
             if clip_ok {
                 return Ok("copiedOnly".into());
             }
@@ -708,17 +719,13 @@ pub async fn insert_result<R: Runtime>(
 
     // 3. 若配置为「仅复制到剪贴板」，不模拟粘贴，直接完成。
     if inject_mode == "clipboard" {
-        if !original_recorded {
-            record_original_history_later(original.clone());
-            original_recorded = true;
-        }
-        restore_slot(original, output, original_recorded);
+        restore_slot(original, output);
         return Ok("copiedOnly".into());
     }
 
     // 确认当前焦点已离开本浮窗，绝不把 Ctrl+V 打进结果浮窗自己！
     if result_hwnd != 0 && crate::picker::current_foreground() == result_hwnd {
-        restore_slot(original, output, original_recorded);
+        restore_slot(original, output);
         if clip_ok {
             return Ok("copiedOnly".into());
         }
@@ -743,23 +750,15 @@ pub async fn insert_result<R: Runtime>(
                 let _ = crate::clipboard::write_explicit_clipboard_text(&out_keep);
             })
             .await;
-            if !original_recorded {
-                record_original_history_later(original.clone());
-                original_recorded = true;
-            }
-            restore_slot(original, output, original_recorded);
+            restore_slot(original, output);
             Ok("injected".into())
         }
         Ok(crate::inject::InjectOutcome::Copied) => {
-            if !original_recorded {
-                record_original_history_later(original.clone());
-                original_recorded = true;
-            }
-            restore_slot(original, output, original_recorded);
+            restore_slot(original, output);
             Ok("copiedOnly".into())
         }
         Err(e) => {
-            restore_slot(original, output, original_recorded);
+            restore_slot(original, output);
             log::warn!("result: insert failed: {e}");
             if clip_ok {
                 Ok("copiedOnly".into())
@@ -768,17 +767,6 @@ pub async fn insert_result<R: Runtime>(
             }
         }
     }
-}
-
-fn record_original_history_later(original: String) {
-    if original.is_empty() {
-        return;
-    }
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = crate::history::HistoryManager::add_selection_original(original) {
-            log::warn!("result: record selection original failed: {e}");
-        }
-    });
 }
 
 #[cfg(test)]
@@ -793,7 +781,6 @@ mod tests {
             original: "hello".into(),
             output: "你好".into(),
             prev_foreground: 42,
-            original_recorded: false,
         });
         assert!(take_matching_staged_insert(&mut slot, 0).is_none());
         assert!(take_matching_staged_insert(&mut slot, 2).is_none());

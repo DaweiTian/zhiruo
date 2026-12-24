@@ -68,6 +68,14 @@ impl SelectionAction {
     pub fn replaces_selection(self) -> bool {
         matches!(self, Self::Translate | Self::Polish)
     }
+
+    pub fn history_kind(self) -> crate::history::ActionHistoryKind {
+        match self {
+            Self::Translate => crate::history::ActionHistoryKind::Translate,
+            Self::Polish => crate::history::ActionHistoryKind::Polish,
+            Self::Explain => crate::history::ActionHistoryKind::Explain,
+        }
+    }
 }
 
 /// `SELECTION_BUSY` 状态守卫：`acquire` 成功后持有标志，`Drop` 时无条件复位。
@@ -431,6 +439,51 @@ pub(crate) async fn capture_selection_text() -> Result<Option<String>, String> {
     Ok(original.filter(|text| !text.trim().is_empty()))
 }
 
+/// 异步写入一条 AI 动作历史（翻译 / 润色 / 解释说明），完成后通知主窗实时刷新对应历史页。
+pub(crate) fn record_action_history_later<R: Runtime>(
+    app: &AppHandle<R>,
+    kind: crate::history::ActionHistoryKind,
+    original: String,
+    result: String,
+    target_language: Option<String>,
+) {
+    let kind_str = kind.as_str();
+    let app_for_event = app.clone();
+    tokio::spawn(async move {
+        let recorded = tokio::task::spawn_blocking(move || {
+            crate::history::ActionHistoryManager::add(kind, original, result, target_language)
+        })
+        .await;
+        match recorded {
+            Ok(Ok(_)) => {
+                crate::events::action_history_updated(&app_for_event, kind_str);
+            }
+            Ok(Err(e)) => log::warn!("history: record {kind_str} action failed: {e}"),
+            Err(e) => log::warn!("history: record {kind_str} action task failed: {e}"),
+        }
+    });
+}
+
+/// 解析翻译目标语言：优先取显式覆盖（Hub 语言选择器），否则回退配置，空值退 `"English"`。
+pub(crate) fn resolve_target_language<R: Runtime>(
+    app: &AppHandle<R>,
+    target_language: Option<&str>,
+) -> String {
+    if let Some(lang) = target_language.map(str::trim).filter(|s| !s.is_empty()) {
+        return lang.to_string();
+    }
+    let configured = app
+        .try_state::<AppState>()
+        .map(|s| s.config.load().translation.target_language)
+        .unwrap_or_default();
+    let trimmed = configured.trim();
+    if trimmed.is_empty() {
+        "English".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// 仅执行翻译并返回清洗后的译文，不改动剪贴板与选区（供 Hub 后台结果浮窗与
 /// 快捷键翻译共享调用）。
 pub(crate) async fn translate_text_only<R: Runtime>(
@@ -442,17 +495,8 @@ pub(crate) async fn translate_text_only<R: Runtime>(
         .try_state::<AppState>()
         .map(|s| s.config.load())
         .unwrap_or_default();
-    let target_language = target_language
-        .map(str::trim)
-        .filter(|lang| !lang.is_empty())
-        .unwrap_or_else(|| {
-            if config.translation.target_language.trim().is_empty() {
-                "English"
-            } else {
-                config.translation.target_language.trim()
-            }
-        });
-    let processed = llm::translate_text(original, target_language, &config.llm_refine)
+    let resolved_language = resolve_target_language(app, target_language);
+    let processed = llm::translate_text(original, &resolved_language, &config.llm_refine)
         .await
         .map_err(|e| format!("翻译失败：{e}"))?;
     let processed = crate::inject::strip_control_chars(&processed);
@@ -530,11 +574,27 @@ async fn run_with_text_for_hotkey<R: Runtime>(
         return Err(("处理结果为空，未写回内容，已保留原文。".into(), None));
     }
 
+    let processed = crate::inject::strip_control_chars(&processed);
+    if processed.trim().is_empty() {
+        return Err(("处理结果为空，未写回内容，已保留原文。".into(), None));
+    }
+
+    // 选区动作（翻译 / 润色 / 解释说明）成功产出结果后立即写入对应动作历史，
+    // 无论目标选区是否可编辑、直接替换是否成功，并通知主窗实时刷新。
+    let resolved_target = (action == SelectionAction::Translate)
+        .then(|| resolve_target_language(app, target_language));
+    record_action_history_later(
+        app,
+        action.history_kind(),
+        original.to_string(),
+        processed.clone(),
+        resolved_target,
+    );
+
     if !action.replaces_selection() {
         return Ok(processed);
     }
 
-    let processed = crate::inject::strip_control_chars(&processed);
     let recheck = capture_selection(guard).await;
     let matched = match &recheck {
         Ok(Some(current)) => {
@@ -567,10 +627,6 @@ async fn run_with_text_for_hotkey<R: Runtime>(
         ));
     }
     tokio::time::sleep(Duration::from_millis(GUI_PASTE_SETTLE_DELAY_MS)).await;
-
-    if let Err(e) = crate::history::HistoryManager::add_selection_original(original.to_string()) {
-        log::warn!("translate: record selection original failed: {e}");
-    }
 
     log::info!("translate: {action:?} result pasted back into the focused app");
     Ok(processed)

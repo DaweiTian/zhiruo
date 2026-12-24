@@ -19,8 +19,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { HISTORY_RETENTION_DAYS } from '@/shared/constants'
+import { DEFAULT_HISTORY_RETENTION_DAYS } from '@/shared/constants'
 import { getLocale } from '@/shared/i18n'
+import { normalizeHistoryConfig } from '@/lib/history-utils'
 import { cn } from '@/lib/utils'
 import { useVirtualList } from '@/lib/useVirtualList'
 import { VoiceWave } from '@/components/VoiceWave'
@@ -50,6 +51,7 @@ export default function HistoryPage() {
   const [items, setItems] = React.useState<HistoryItem[]>([])
   const [loading, setLoading] = React.useState(true)
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
+  const [retentionDays, setRetentionDays] = React.useState(DEFAULT_HISTORY_RETENTION_DAYS)
   const listRef = React.useRef<HTMLDivElement>(null)
 
   const locale = getLocale(i18n.language)
@@ -105,31 +107,44 @@ export default function HistoryPage() {
       const seq = ++loadSeqRef.current
       try {
         if (!silent) setLoading(true)
-        const data = await window.electronAPI.getHistory()
+        const [data, config] = await Promise.all([
+          window.electronAPI.getHistory(),
+          window.electronAPI.getConfig().catch(() => null),
+        ])
         if (seq !== loadSeqRef.current) return
         setItems(data)
-        setSelectedId((prev) => prev ?? data[0]?.id ?? null)
+        setSelectedId((prev) =>
+          prev && data.some((item) => item.id === prev) ? prev : (data[0]?.id ?? null),
+        )
+        if (config) {
+          setRetentionDays(normalizeHistoryConfig(config.history).retentionDays)
+        }
       } catch (error) {
         console.error('Failed to load history:', error)
-        if (!silent) toast.error(t('history.loadFailed'))
+        if (!silent && seq === loadSeqRef.current) toast.error(t('history.loadFailed'))
       } finally {
-        if (!silent) setLoading(false)
+        if (!silent && seq === loadSeqRef.current) setLoading(false)
       }
     },
     [t],
   )
 
   React.useEffect(() => {
-    loadHistory()
+    void loadHistory()
   }, [loadHistory])
 
-  // Refresh the list whenever a transcription completes (event emitted by Rust).
+  // Refresh the list whenever a transcription completes or retention config updates.
   React.useEffect(() => {
-    const unsub = window.electronAPI.onTranscription(() => {
-      loadHistory(true)
+    const unsubTranscription = window.electronAPI.onTranscription(() => {
+      void loadHistory(true)
+    })
+    const unsubConfig = window.electronAPI.onConfigUpdated((nextConfig) => {
+      setRetentionDays(normalizeHistoryConfig(nextConfig?.history).retentionDays)
+      void loadHistory(true)
     })
     return () => {
-      unsub()
+      unsubTranscription()
+      unsubConfig()
     }
   }, [loadHistory])
 
@@ -215,11 +230,20 @@ export default function HistoryPage() {
   const copyToClipboard = React.useCallback(
     async (text: string) => {
       try {
-        await navigator.clipboard.writeText(text)
+        if (window.electronAPI.copyText) {
+          await window.electronAPI.copyText(text)
+        } else {
+          await navigator.clipboard.writeText(text)
+        }
         toast.success(t('history.copySuccess'))
-      } catch (error) {
-        console.error('Failed to copy history text:', error)
-        toast.error(t('history.copyFailed'))
+      } catch {
+        try {
+          await navigator.clipboard.writeText(text)
+          toast.success(t('history.copySuccess'))
+        } catch (error) {
+          console.error('Failed to copy history text:', error)
+          toast.error(t('history.copyFailed'))
+        }
       }
     },
     [t],
@@ -299,19 +323,24 @@ export default function HistoryPage() {
           <h1 className="mt-2 font-display text-[27px] font-bold tracking-tight text-foreground">
             {t('history.title')}
           </h1>
-          <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
+          <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <span>{items.length > 0 ? recordCount : t('history.empty')}</span>
-            {items.length > 0 && (
-              <>
-                <span className="h-1 w-1 rounded-full bg-muted-foreground/40" />
-                <span className="text-muted-foreground/70">
-                  {t('history.autoSaveLimit', {
-                    count: HISTORY_RETENTION_DAYS,
-                    formattedCount: formatNumber(HISTORY_RETENTION_DAYS),
+            <span className="h-1 w-1 rounded-full bg-muted-foreground/40" />
+            <button
+              type="button"
+              onClick={() => {
+                window.location.hash = '/settings'
+              }}
+              title={t('settings.history.openSettingsHint')}
+              className="cursor-pointer text-muted-foreground/70 transition-colors hover:text-foreground hover:underline"
+            >
+              {retentionDays === 0
+                ? t('history.autoSaveForever')
+                : t('history.autoSaveLimit', {
+                    count: retentionDays,
+                    formattedCount: formatNumber(retentionDays),
                   })}
-                </span>
-              </>
-            )}
+            </button>
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -635,7 +664,7 @@ function DetailPane({
   const isSelection = item.source === 'selection'
 
   return (
-    <div className="sticky top-0 flex max-h-[600px] flex-col overflow-hidden rounded-2xl border bg-card shadow-sm">
+    <div className="sticky top-3 flex max-h-[min(500px,calc(100vh-245px))] flex-col overflow-hidden rounded-2xl border bg-card shadow-sm">
       <div className="border-b bg-gradient-to-b from-accent/60 to-transparent px-5 pb-4 pt-5">
         <div className="mb-3.5 h-[34px] text-primary">
           <VoiceWave bars={48} active={false} />

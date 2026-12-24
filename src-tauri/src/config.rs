@@ -34,7 +34,9 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
 pub const STORED_SECRET_PLACEHOLDER: &str = "••••••••••••";
-pub const HISTORY_RETENTION_DAYS: i64 = 90;
+pub const DEFAULT_HISTORY_RETENTION_DAYS: u32 = 90;
+/// 历史保留天数上限（10 年，防止异常手工输入溢出 u64 毫秒计算）。
+pub const MAX_HISTORY_RETENTION_DAYS: u32 = 3650;
 
 /// Persisted HUD capsule position (physical desktop pixels, as captured from
 /// the overlay window's `outerPosition()` after a drag). `None` means "no
@@ -795,6 +797,62 @@ pub fn normalize_inject_mode(raw: &str) -> Option<String> {
     }
 }
 
+/// 历史记录配置（`history` 段）：统一管理语音识别、翻译、润色、解释说明四类历史的保留时长。
+/// `retention_days = 0` 表示永久保留（不自动过期），`1..=3650` 表示保留最近 N 天（默认 90 天）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryConfig {
+    #[serde(
+        default = "default_history_retention_days",
+        deserialize_with = "de_lenient_history_retention_days"
+    )]
+    pub retention_days: u32,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            retention_days: default_history_retention_days(),
+        }
+    }
+}
+
+fn default_history_retention_days() -> u32 {
+    DEFAULT_HISTORY_RETENTION_DAYS
+}
+
+/// `history.retentionDays` 宽容加载：合法整数 `0..=3650` 保留，其余（负数 / 字符串 /
+/// 超上限 / null）退回 [`DEFAULT_HISTORY_RETENTION_DAYS`]，不拖垮整份配置。
+fn de_lenient_history_retention_days<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(normalize_history_retention_days(&value).unwrap_or_else(default_history_retention_days))
+}
+
+/// `history` 段整体宽容：段形状非法时退回默认（90 天），保留其他全部配置。
+fn de_lenient_history<'de, D>(deserializer: D) -> Result<HistoryConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// invoke / merge 边界归一 `history.retentionDays`：
+/// 接受整数 `0`（永久保留）或 `1..=3650`（天），其余返回 `None`。
+pub fn normalize_history_retention_days(raw: &serde_json::Value) -> Option<u32> {
+    let n = raw.as_u64()?;
+    if n == 0 {
+        Some(0)
+    } else if (1..=u64::from(MAX_HISTORY_RETENTION_DAYS)).contains(&n) {
+        Some(n as u32)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -810,6 +868,8 @@ pub struct AppConfig {
     pub picker: PickerConfig,
     #[serde(default, deserialize_with = "de_lenient_inject")]
     pub inject: InjectConfig,
+    #[serde(default, deserialize_with = "de_lenient_history")]
+    pub history: HistoryConfig,
 }
 
 impl Default for AppConfig {
@@ -823,6 +883,7 @@ impl Default for AppConfig {
             mouse: MouseConfig::default(),
             picker: PickerConfig::default(),
             inject: InjectConfig::default(),
+            history: HistoryConfig::default(),
         }
     }
 }
@@ -927,6 +988,11 @@ pub fn history_file() -> PathBuf {
     config_dir().join("voice-key-history.json")
 }
 
+/// AI 动作历史（翻译 / 润色改写 / 解释说明）独立持久化文件。
+pub fn action_history_file() -> PathBuf {
+    config_dir().join("voice-key-action-history.json")
+}
+
 /// 最近剪贴板环形缓冲（快速插入面板的自建剪贴板历史）。
 pub fn clipboard_file() -> PathBuf {
     config_dir().join("voice-key-clipboard.json")
@@ -940,7 +1006,7 @@ pub fn clipboard_images_dir() -> PathBuf {
 }
 
 /// Lifetime stats store, independent from history so history deletion or the
-/// 90-day retention prune never resets cumulative figures.
+/// retention prune never resets cumulative figures.
 pub fn stats_file() -> PathBuf {
     config_dir().join("voice-key-stats.json")
 }
@@ -957,9 +1023,10 @@ pub fn log_dir() -> PathBuf {
 
 /// Data files that must copy byte-for-byte (strict size check after copy).
 /// Missing files are skipped (a fresh install may not have created them yet).
-const STRICT_DATA_FILES: [&str; 4] = [
+const STRICT_DATA_FILES: [&str; 5] = [
     "voice-key-config.json",
     "voice-key-history.json",
+    "voice-key-action-history.json",
     "voice-key-stats.json",
     "voice-key-clipboard.json",
 ];
@@ -1750,6 +1817,16 @@ impl ConfigStore {
             }
         }
 
+        if let Some(history) = partial.get("history") {
+            if let Some(obj) = history.as_object() {
+                if let Some(v) = obj.get("retentionDays") {
+                    if let Some(days) = normalize_history_retention_days(v) {
+                        merged.history.retention_days = days;
+                    }
+                }
+            }
+        }
+
         self.save_unlocked(&merged)?;
         Ok(merged)
     }
@@ -2020,6 +2097,79 @@ mod tests {
         assert_eq!(normalize_inject_mode("clipboard").as_deref(), Some("clipboard"));
         assert_eq!(normalize_inject_mode("Auto"), None);
         assert_eq!(normalize_inject_mode("keybd"), None);
+    }
+
+    #[test]
+    fn history_retention_days_normalize_and_deserialize_leniently() {
+        assert_eq!(
+            normalize_history_retention_days(&serde_json::json!(0)),
+            Some(0)
+        );
+        assert_eq!(
+            normalize_history_retention_days(&serde_json::json!(30)),
+            Some(30)
+        );
+        assert_eq!(
+            normalize_history_retention_days(&serde_json::json!(3650)),
+            Some(3650)
+        );
+        assert_eq!(
+            normalize_history_retention_days(&serde_json::json!(3651)),
+            None
+        );
+        assert_eq!(normalize_history_retention_days(&serde_json::json!(-1)), None);
+        assert_eq!(normalize_history_retention_days(&serde_json::json!("30")), None);
+        assert_eq!(normalize_history_retention_days(&serde_json::json!(null)), None);
+
+        // 老配置缺 history 段 → 默认 90 天；坏类型宽容回退 90 天，绝不冲掉整份配置。
+        let mut legacy_val = serde_json::to_value(AppConfig::default()).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("history");
+        let legacy: AppConfig = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy.history.retention_days, 90);
+
+        let mut bad_val = serde_json::to_value(AppConfig::default()).unwrap();
+        bad_val["app"]["language"] = serde_json::json!("zh");
+        bad_val["history"] = serde_json::json!({ "retentionDays": "forever" });
+        let bad: AppConfig = serde_json::from_value(bad_val).unwrap();
+        assert_eq!(bad.app.language, "zh");
+        assert_eq!(bad.history.retention_days, 90);
+
+        let mut bad_section_val = serde_json::to_value(AppConfig::default()).unwrap();
+        bad_section_val["app"]["language"] = serde_json::json!("en");
+        bad_section_val["history"] = serde_json::json!("oops");
+        let bad_section: AppConfig = serde_json::from_value(bad_section_val).unwrap();
+        assert_eq!(bad_section.app.language, "en");
+        assert_eq!(bad_section.history.retention_days, 90);
+    }
+
+    #[test]
+    fn history_section_merges_field_by_field() {
+        let root = temp_root("history-merge");
+        let path = root.join("voice-key-config.json");
+        let store = ConfigStore { path };
+
+        assert_eq!(store.load().history.retention_days, 90);
+
+        let merged = store
+            .merge(&serde_json::json!({ "history": { "retentionDays": 30 } }))
+            .unwrap();
+        assert_eq!(merged.history.retention_days, 30);
+
+        // 0（永久保留）合法写入；非法值忽略保留旧值。
+        let merged = store
+            .merge(&serde_json::json!({ "history": { "retentionDays": 0 } }))
+            .unwrap();
+        assert_eq!(merged.history.retention_days, 0);
+        let merged = store
+            .merge(&serde_json::json!({ "history": { "retentionDays": -5 } }))
+            .unwrap();
+        assert_eq!(merged.history.retention_days, 0);
+        let merged = store
+            .merge(&serde_json::json!({ "history": { "retentionDays": 180 } }))
+            .unwrap();
+        assert_eq!(merged.history.retention_days, 180);
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// `inject` 段宽容加载：段形状非法 / 非法模式都退回默认（`auto`），

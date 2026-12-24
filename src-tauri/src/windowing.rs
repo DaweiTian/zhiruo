@@ -1090,7 +1090,8 @@ pub fn ensure_main_window<R: tauri::Runtime>(
 pub fn open_main_window<R: tauri::Runtime>(app: &AppHandle<R>, route: &str) {
     let handle = app.clone();
     let route = match route {
-        "/settings" | "/history" => route.to_string(),
+        "/settings" | "/history" | "/history/voice" | "/history/translate" | "/history/polish"
+        | "/history/explain" => route.to_string(),
         _ => "/home".to_string(),
     };
     std::thread::spawn(move || match ensure_main_window(&handle, &route) {

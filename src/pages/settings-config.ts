@@ -1,5 +1,6 @@
 import { LLM_REFINE, TRANSLATION } from '@/shared/constants'
 import { DEFAULT_CLOUD_DIALECT, DEFAULT_CLOUD_PRESET } from '@/shared/cloud-asr'
+import { normalizeHistoryConfig } from '@/lib/history-utils'
 import {
   normalizeLLMRefineConfig,
   resolveLLMConnection,
@@ -210,6 +211,7 @@ export function normalizeRendererConfig(loadedConfig: AppConfig): AppConfig {
     },
     picker: normalizePickerConfig(loadedConfig.picker),
     inject: normalizeInjectConfig(loadedConfig.inject),
+    history: normalizeHistoryConfig(loadedConfig.history),
   }
 }
 

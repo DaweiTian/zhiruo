@@ -646,3 +646,24 @@ describe('picker clipboard privacy normalization', () => {
     ).toHaveLength(100)
   })
 })
+
+describe('history retention config normalization', () => {
+  it('defaults missing or invalid retentionDays to 90 and keeps 0 forever', () => {
+    const base = createConfig('k')
+    expect(normalizeRendererConfig(base).history).toEqual({ retentionDays: 90 })
+
+    expect(normalizeRendererConfig({ ...base, history: { retentionDays: 30 } }).history).toEqual({
+      retentionDays: 30,
+    })
+
+    expect(normalizeRendererConfig({ ...base, history: { retentionDays: 0 } }).history).toEqual({
+      retentionDays: 0,
+    })
+
+    expect(normalizeRendererConfig({ ...base, history: { retentionDays: 99999 } }).history).toEqual(
+      {
+        retentionDays: 90,
+      },
+    )
+  })
+})

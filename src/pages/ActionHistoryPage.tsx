@@ -1,6 +1,7 @@
 import * as React from 'react'
 import {
   BookOpen,
+  Check,
   Clock,
   Copy,
   Languages,
@@ -9,6 +10,7 @@ import {
   Sparkles,
   Trash2,
   Type,
+  Zap,
   type LucideIcon,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -195,6 +197,8 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
   const [loading, setLoading] = React.useState(true)
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [retentionDays, setRetentionDays] = React.useState(DEFAULT_HISTORY_RETENTION_DAYS)
+  const [copiedTarget, setCopiedTarget] = React.useState<'result' | 'original' | null>(null)
+  const copiedTimerRef = React.useRef<number | null>(null)
   const listRef = React.useRef<HTMLDivElement>(null)
 
   const prefix = KIND_PREFIX[kind]
@@ -371,18 +375,36 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
     setSelectedId(id)
   }, [])
 
+  React.useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+      }
+    }
+  }, [])
+
   const copyToClipboard = React.useCallback(
-    async (text: string) => {
+    async (text: string, target?: 'result' | 'original') => {
       try {
         if (window.electronAPI.copyText) {
           await window.electronAPI.copyText(text)
         } else {
           await navigator.clipboard.writeText(text)
         }
+        if (target) {
+          setCopiedTarget(target)
+          if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+          copiedTimerRef.current = window.setTimeout(() => setCopiedTarget(null), 1600)
+        }
         toast.success(t('history.copySuccess'))
       } catch {
         try {
           await navigator.clipboard.writeText(text)
+          if (target) {
+            setCopiedTarget(target)
+            if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+            copiedTimerRef.current = window.setTimeout(() => setCopiedTarget(null), 1600)
+          }
           toast.success(t('history.copySuccess'))
         } catch (error) {
           reportError('Failed to copy action history text', error)
@@ -459,7 +481,7 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
     <div className="mx-auto max-w-[1040px] px-8 py-7">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-primary">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.06em] text-primary">
             <KindIcon className="h-3 w-3" />
             {t(`actionHistory.${prefix}.eyebrow`)}
           </span>
@@ -601,6 +623,7 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
             kind={kind}
             icon={KindIcon}
             resultLabel={resultLabel}
+            copiedTarget={copiedTarget}
             formatNumber={formatNumber}
             formatTime={formatTime}
             dateLabel={selected ? formatDateGroup(selected.timestamp) : ''}
@@ -610,7 +633,7 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
                 ? formatTargetLanguageLabel(selected.targetLanguage, i18n.language)
                 : ''
             }
-            onCopy={copyToClipboard}
+            onCopy={(text, target) => void copyToClipboard(text, target)}
             onDelete={requestDelete}
           />
         </div>
@@ -718,6 +741,7 @@ const ActionHistoryRow = React.memo(
     const handleSelect = React.useCallback(() => onSelect(item.id), [item.id, onSelect])
     const handleCopy = React.useCallback(() => onCopy(item.result), [item.result, onCopy])
     const handleDelete = React.useCallback(() => onDelete(item), [item, onDelete])
+    const tokenCount = item.usage?.totalTokens ?? 0
 
     return (
       <div
@@ -769,10 +793,21 @@ const ActionHistoryRow = React.memo(
                 <Languages className="h-3 w-3" />→ {targetLanguageLabel}
               </span>
             )}
+            {item.source === 'hub' && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-0.5 font-medium text-primary">
+                <Zap className="h-3 w-3" />
+                Hub
+              </span>
+            )}
             <span className="tnum inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5">
               <Type className="h-3 w-3" />
               {resultChars} {charUnit}
             </span>
+            {tokenCount > 0 && (
+              <span className="tnum inline-flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5">
+                {tokenCount} tk
+              </span>
+            )}
           </div>
         </div>
         <div
@@ -804,12 +839,13 @@ interface ActionDetailPaneProps {
   kind: ActionHistoryKind
   icon: LucideIcon
   resultLabel: string
+  copiedTarget: 'result' | 'original' | null
   formatNumber: (value: number) => string
   formatTime: (timestamp: number) => string
   dateLabel: string
   weekday: string
   targetLanguageLabel: string
-  onCopy: (text: string) => void
+  onCopy: (text: string, target: 'result' | 'original') => void
   onDelete: (item: ActionHistoryItem) => void
 }
 
@@ -818,6 +854,7 @@ function ActionDetailPane({
   kind,
   icon: Icon,
   resultLabel,
+  copiedTarget,
   formatNumber,
   formatTime,
   dateLabel,
@@ -873,11 +910,15 @@ function ActionDetailPane({
               </span>
               <button
                 type="button"
-                onClick={() => onCopy(item.original)}
+                onClick={() => onCopy(item.original, 'original')}
                 className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
-                <Copy className="h-3 w-3" />
-                {t('actionHistory.copyOriginal')}
+                {copiedTarget === 'original' ? (
+                  <Check className="h-3 w-3 text-success" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+                {copiedTarget === 'original' ? t('hub.copied') : t('actionHistory.copyOriginal')}
               </button>
             </div>
             <p className="whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-foreground/85">
@@ -911,9 +952,16 @@ function ActionDetailPane({
       </div>
 
       <div className="flex items-center gap-2 border-t px-5 py-3.5">
-        <Button className="flex-1" size="sm" onClick={() => onCopy(item.result)}>
-          <Copy className="h-4 w-4" />
-          {t('actionHistory.copyResult')}
+        <Button
+          className={cn(
+            'flex-1',
+            copiedTarget === 'result' && 'bg-success text-white hover:bg-success/90',
+          )}
+          size="sm"
+          onClick={() => onCopy(item.result, 'result')}
+        >
+          {copiedTarget === 'result' ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+          {copiedTarget === 'result' ? t('hub.copied') : t('actionHistory.copyResult')}
         </Button>
         <Button
           variant="ghost"

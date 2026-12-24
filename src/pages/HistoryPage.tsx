@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Search, SlidersHorizontal, Clock, Copy, Trash2, Mic, Type } from 'lucide-react'
+import { Check, Copy, Trash2, Mic, Search, SlidersHorizontal, Clock, Type } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Input } from '@/components/ui/input'
@@ -52,6 +52,8 @@ export default function HistoryPage() {
   const [loading, setLoading] = React.useState(true)
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [retentionDays, setRetentionDays] = React.useState(DEFAULT_HISTORY_RETENTION_DAYS)
+  const [copiedDetailId, setCopiedDetailId] = React.useState<string | null>(null)
+  const copiedTimerRef = React.useRef<number | null>(null)
   const listRef = React.useRef<HTMLDivElement>(null)
 
   const locale = getLocale(i18n.language)
@@ -227,18 +229,36 @@ export default function HistoryPage() {
     [formatNumber, t],
   )
 
+  React.useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+      }
+    }
+  }, [])
+
   const copyToClipboard = React.useCallback(
-    async (text: string) => {
+    async (text: string, markId?: string) => {
       try {
         if (window.electronAPI.copyText) {
           await window.electronAPI.copyText(text)
         } else {
           await navigator.clipboard.writeText(text)
         }
+        if (markId) {
+          setCopiedDetailId(markId)
+          if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+          copiedTimerRef.current = window.setTimeout(() => setCopiedDetailId(null), 1600)
+        }
         toast.success(t('history.copySuccess'))
       } catch {
         try {
           await navigator.clipboard.writeText(text)
+          if (markId) {
+            setCopiedDetailId(markId)
+            if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+            copiedTimerRef.current = window.setTimeout(() => setCopiedDetailId(null), 1600)
+          }
           toast.success(t('history.copySuccess'))
         } catch (error) {
           console.error('Failed to copy history text:', error)
@@ -313,11 +333,11 @@ export default function HistoryPage() {
 
   return (
     <div className="mx-auto max-w-[1040px] px-8 py-7">
-      {/* 椤靛ご */}
+      {/* 页头 */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-primary">
-            <Clock className="h-3 w-3" />
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.06em] text-primary">
+            <Mic className="h-3 w-3" />
             {t('history.eyebrow')}
           </span>
           <h1 className="mt-2 font-display text-[27px] font-bold tracking-tight text-foreground">
@@ -441,14 +461,15 @@ export default function HistoryPage() {
             <div style={{ height: visibleWindow.bottomSpacer }} aria-hidden />
           </div>
 
-          {/* 璇︽儏 */}
+          {/* 详情 */}
           <DetailPane
             item={selected}
+            copied={Boolean(selected && copiedDetailId === selected.id)}
             formatNumber={formatNumber}
             formatTime={formatTime}
             dateLabel={selected ? formatDateGroup(selected.timestamp) : ''}
             weekday={selected ? formatWeekday(selected.timestamp) : ''}
-            onCopy={copyToClipboard}
+            onCopy={(text) => void copyToClipboard(text, selected?.id)}
             onDelete={requestDelete}
           />
         </div>
@@ -626,6 +647,7 @@ HistoryRow.displayName = 'HistoryRow'
 
 interface DetailPaneProps {
   item: HistoryItem | null
+  copied: boolean
   formatNumber: (value: number) => string
   formatTime: (timestamp: number) => string
   dateLabel: string
@@ -636,6 +658,7 @@ interface DetailPaneProps {
 
 function DetailPane({
   item,
+  copied,
   formatNumber,
   formatTime,
   dateLabel,
@@ -698,9 +721,13 @@ function DetailPane({
         </div>
       )}
       <div className="flex items-center gap-2 border-t px-5 py-3.5">
-        <Button className="flex-1" size="sm" onClick={() => onCopy(item.text)}>
-          <Copy className="h-4 w-4" />
-          {t('history.copyTitle')}
+        <Button
+          className={cn('flex-1', copied && 'bg-success text-white hover:bg-success/90')}
+          size="sm"
+          onClick={() => onCopy(item.text)}
+        >
+          {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+          {copied ? t('hub.copied') : t('history.copyTitle')}
         </Button>
         <Button
           variant="ghost"

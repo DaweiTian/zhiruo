@@ -3200,82 +3200,105 @@ export default function SettingsPage() {
                   ? CUSTOM_RETENTION_SELECT_VALUE
                   : String(retentionDays)
               const scopes = [
-                { key: 'voice', icon: Mic, label: t('settings.history.scopeVoice') },
-                { key: 'translate', icon: Languages, label: t('settings.history.scopeTranslate') },
-                { key: 'polish', icon: Sparkles, label: t('settings.history.scopePolish') },
-                { key: 'explain', icon: BookOpen, label: t('settings.history.scopeExplain') },
+                {
+                  key: 'voice',
+                  icon: Mic,
+                  label: t('settings.history.scopeVoice'),
+                  tone: 'text-primary',
+                },
+                {
+                  key: 'translate',
+                  icon: Languages,
+                  label: t('settings.history.scopeTranslate'),
+                  tone: 'text-tool-translate',
+                },
+                {
+                  key: 'polish',
+                  icon: Sparkles,
+                  label: t('settings.history.scopePolish'),
+                  tone: 'text-tool-polish',
+                },
+                {
+                  key: 'explain',
+                  icon: BookOpen,
+                  label: t('settings.history.scopeExplain'),
+                  tone: 'text-tool-explain',
+                },
               ]
               return (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {scopes.map(({ key, icon: ScopeIcon, label }) => (
+                    {scopes.map(({ key, icon: ScopeIcon, label, tone }) => (
                       <span
                         key={key}
                         className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1 text-[11.5px] font-medium text-foreground/85"
                       >
-                        <ScopeIcon className="h-3.5 w-3.5 text-primary/80" />
+                        <ScopeIcon className={cn('h-3.5 w-3.5', tone)} />
                         {label}
                       </span>
                     ))}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div className="min-w-0 max-w-[460px]">
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
                       <Label
                         htmlFor="history-retention-days"
                         className="text-xs font-medium text-foreground"
                       >
                         {t('settings.history.retentionLabel')}
                       </Label>
-                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                        {t('settings.history.retentionHelp')}
-                      </p>
-                    </div>
-                    <Select
-                      value={selectValue}
-                      disabled={isConfigLoading}
-                      onValueChange={(value) => {
-                        if (value === CUSTOM_RETENTION_SELECT_VALUE) {
-                          const initialCustom =
-                            retentionDays > 0 ? retentionDays : DEFAULT_HISTORY_RETENTION_DAYS
-                          setCustomRetentionActive(true)
-                          setCustomRetentionDraft(String(initialCustom))
+                      <Select
+                        value={selectValue}
+                        disabled={isConfigLoading}
+                        onValueChange={(value) => {
+                          if (value === CUSTOM_RETENTION_SELECT_VALUE) {
+                            const initialCustom =
+                              retentionDays > 0 ? retentionDays : DEFAULT_HISTORY_RETENTION_DAYS
+                            setCustomRetentionActive(true)
+                            setCustomRetentionDraft(String(initialCustom))
+                            setCustomRetentionError(false)
+                            return
+                          }
+                          const parsed = Number.parseInt(value, 10)
+                          if (
+                            !Number.isFinite(parsed) ||
+                            parsed < 0 ||
+                            parsed > MAX_HISTORY_RETENTION_DAYS
+                          ) {
+                            return
+                          }
+                          setCustomRetentionActive(false)
+                          setCustomRetentionDraft('')
                           setCustomRetentionError(false)
-                          return
-                        }
-                        const parsed = Number.parseInt(value, 10)
-                        if (
-                          !Number.isFinite(parsed) ||
-                          parsed < 0 ||
-                          parsed > MAX_HISTORY_RETENTION_DAYS
-                        ) {
-                          return
-                        }
-                        setCustomRetentionActive(false)
-                        setCustomRetentionDraft('')
-                        setCustomRetentionError(false)
-                        setConfig((prev) => ({
-                          ...prev,
-                          history: { retentionDays: normalizeHistoryRetentionDays(parsed) },
-                        }))
-                      }}
-                    >
-                      <SelectTrigger id="history-retention-days" className="no-drag h-9 w-[168px]">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="7">{t('settings.history.days7')}</SelectItem>
-                        <SelectItem value="14">{t('settings.history.days14')}</SelectItem>
-                        <SelectItem value="30">{t('settings.history.days30')}</SelectItem>
-                        <SelectItem value="90">{t('settings.history.days90')}</SelectItem>
-                        <SelectItem value="180">{t('settings.history.days180')}</SelectItem>
-                        <SelectItem value="365">{t('settings.history.days365')}</SelectItem>
-                        <SelectItem value="0">{t('settings.history.forever')}</SelectItem>
-                        <SelectItem value={CUSTOM_RETENTION_SELECT_VALUE}>
-                          {t('settings.history.customOption')}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
+                          setConfig((prev) => ({
+                            ...prev,
+                            history: { retentionDays: normalizeHistoryRetentionDays(parsed) },
+                          }))
+                        }}
+                      >
+                        <SelectTrigger
+                          id="history-retention-days"
+                          className="no-drag h-9 w-[176px]"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="7">{t('settings.history.days7')}</SelectItem>
+                          <SelectItem value="14">{t('settings.history.days14')}</SelectItem>
+                          <SelectItem value="30">{t('settings.history.days30')}</SelectItem>
+                          <SelectItem value="90">{t('settings.history.days90')}</SelectItem>
+                          <SelectItem value="180">{t('settings.history.days180')}</SelectItem>
+                          <SelectItem value="365">{t('settings.history.days365')}</SelectItem>
+                          <SelectItem value="0">{t('settings.history.forever')}</SelectItem>
+                          <SelectItem value={CUSTOM_RETENTION_SELECT_VALUE}>
+                            {t('settings.history.customOption')}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      {t('settings.history.retentionHelp')}
+                    </p>
                   </div>
 
                   {selectValue === CUSTOM_RETENTION_SELECT_VALUE && (

@@ -55,6 +55,18 @@ export function clearCachedActionHistory(kind: ActionHistoryKind): void {
   actionCache.set(kind, { items: [] })
 }
 
+/** 收到全量历史更新（如保留天数变更）时清除其余类别的旧快照，避免切页时闪现刚被清理的过期记录。 */
+export function invalidateOtherHistoryCaches(keep?: ActionHistoryKind | 'voice'): void {
+  if (keep !== 'voice') {
+    voiceCache = null
+  }
+  for (const kind of ['translate', 'polish', 'explain'] as const) {
+    if (keep !== kind) {
+      actionCache.delete(kind)
+    }
+  }
+}
+
 /** 首次进入历史页后静默预热其余历史类别，让侧边栏四类历史切换首帧 0ms 呈现。 */
 export async function prefetchRemainingHistoryCaches(
   exclude?: ActionHistoryKind | 'voice',

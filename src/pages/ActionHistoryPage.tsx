@@ -46,6 +46,7 @@ import {
   clearCachedActionHistory,
   getCachedActionHistory,
   getCachedRetentionDays,
+  invalidateOtherHistoryCaches,
   prefetchRemainingHistoryCaches,
   setCachedActionHistory,
   setCachedRetentionDays,
@@ -213,16 +214,23 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
   const [retentionDays, setRetentionDays] = React.useState<number>(
     () => getCachedRetentionDays() ?? DEFAULT_HISTORY_RETENTION_DAYS,
   )
-  const [copiedTarget, setCopiedTarget] = React.useState<'result' | 'original' | null>(null)
+  const [copiedTarget, setCopiedTarget] = React.useState<{
+    itemId: string
+    target: 'result' | 'original'
+  } | null>(null)
   const [confirmTarget, setConfirmTarget] = React.useState<
     { kind: 'delete'; item: ActionHistoryItem } | { kind: 'clear' } | null
   >(null)
   const copiedTimerRef = React.useRef<number | null>(null)
   const listRef = React.useRef<HTMLDivElement>(null)
+  const kindRef = React.useRef<ActionHistoryKind>(kind)
+  kindRef.current = kind
+  const loadSeqRef = React.useRef(0)
 
   // 切换历史类别时在同一次 render 内同步落到目标类别缓存（零中间旧态提交、零闪落）。
   if (prevKind !== kind) {
     const cached = getCachedActionHistory(kind)
+    loadSeqRef.current += 1
     setPrevKind(kind)
     setSearchQuery('')
     setCopiedTarget(null)
@@ -279,8 +287,6 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
     [locale, t],
   )
 
-  const loadSeqRef = React.useRef(0)
-
   const reportError = React.useCallback((message: string, error: unknown) => {
     const detail = error instanceof Error ? `${message}: ${error.message}` : message
     window.electronAPI.log?.({ level: 'error', message: detail, scope: 'action-history' })
@@ -288,17 +294,19 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
 
   const loadItems = React.useCallback(
     async (silent = false) => {
+      const targetKind = kind
       const seq = ++loadSeqRef.current
       try {
-        if (!silent && !getCachedActionHistory(kind)) setLoading(true)
+        if (!silent && !getCachedActionHistory(targetKind)) setLoading(true)
         const [data, config] = await Promise.all([
-          window.electronAPI.getActionHistory(kind),
+          window.electronAPI.getActionHistory(targetKind),
           window.electronAPI.getConfig().catch(() => null),
         ])
-        if (seq !== loadSeqRef.current) return
         const nextRetentionDays = config
           ? normalizeHistoryConfig(config.history).retentionDays
           : undefined
+        setCachedActionHistory(targetKind, data, nextRetentionDays)
+        if (seq !== loadSeqRef.current || kindRef.current !== targetKind) return
         setItems(data)
         setSelectedId((prev) =>
           prev && data.some((item) => item.id === prev) ? prev : (data[0]?.id ?? null),
@@ -306,12 +314,12 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
         if (nextRetentionDays !== undefined) {
           setRetentionDays(nextRetentionDays)
         }
-        setCachedActionHistory(kind, data, nextRetentionDays)
       } catch (error) {
-        reportError(`Failed to load ${kind} history`, error)
-        if (!silent && seq === loadSeqRef.current) toast.error(t('history.loadFailed'))
+        if (seq !== loadSeqRef.current || kindRef.current !== targetKind) return
+        reportError(`Failed to load ${targetKind} history`, error)
+        if (!silent) toast.error(t('history.loadFailed'))
       } finally {
-        if (seq === loadSeqRef.current) setLoading(false)
+        if (seq === loadSeqRef.current && kindRef.current === targetKind) setLoading(false)
       }
     },
     [kind, reportError, t],
@@ -332,8 +340,13 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
 
   React.useEffect(() => {
     const unsubAction = window.electronAPI.onActionHistoryUpdated((payload) => {
-      if (!payload?.kind || payload.kind === kind) {
+      if (!payload?.kind) {
+        invalidateOtherHistoryCaches(kind)
         void loadItems(true)
+      } else if (payload.kind === kind) {
+        void loadItems(true)
+      } else {
+        invalidateOtherHistoryCaches(payload.kind as ActionHistoryKind)
       }
     })
     const unsubConfig = window.electronAPI.onConfigUpdated((nextConfig) => {
@@ -426,15 +439,15 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
   }, [])
 
   const copyToClipboard = React.useCallback(
-    async (text: string, target?: 'result' | 'original') => {
+    async (text: string, target?: 'result' | 'original', itemId?: string) => {
       try {
         if (window.electronAPI.copyText) {
           await window.electronAPI.copyText(text)
         } else {
           await navigator.clipboard.writeText(text)
         }
-        if (target) {
-          setCopiedTarget(target)
+        if (target && itemId) {
+          setCopiedTarget({ itemId, target })
           if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
           copiedTimerRef.current = window.setTimeout(() => setCopiedTarget(null), 1600)
         }
@@ -442,8 +455,8 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
       } catch {
         try {
           await navigator.clipboard.writeText(text)
-          if (target) {
-            setCopiedTarget(target)
+          if (target && itemId) {
+            setCopiedTarget({ itemId, target })
             if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
             copiedTimerRef.current = window.setTimeout(() => setCopiedTarget(null), 1600)
           }
@@ -672,7 +685,9 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
             kind={kind}
             icon={KindIcon}
             resultLabel={resultLabel}
-            copiedTarget={copiedTarget}
+            copiedTarget={
+              selected && copiedTarget?.itemId === selected.id ? copiedTarget.target : null
+            }
             formatNumber={formatNumber}
             formatTime={formatTime}
             dateLabel={selected ? formatDateGroup(selected.timestamp) : ''}
@@ -682,7 +697,7 @@ export default function ActionHistoryPage({ kind }: ActionHistoryPageProps) {
                 ? formatTargetLanguageLabel(selected.targetLanguage, i18n.language)
                 : ''
             }
-            onCopy={(text, target) => void copyToClipboard(text, target)}
+            onCopy={(text, target) => void copyToClipboard(text, target, selected?.id)}
             onDelete={requestDelete}
           />
         </div>

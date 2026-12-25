@@ -6,6 +6,7 @@ import {
   getCachedActionHistory,
   getCachedRetentionDays,
   getCachedVoiceHistory,
+  invalidateOtherHistoryCaches,
   resetHistoryCache,
   setCachedActionHistory,
   setCachedRetentionDays,
@@ -60,5 +61,18 @@ describe('history-cache', () => {
     expect(getCachedActionHistory('translate')?.items).toEqual([])
     expect(getCachedActionHistory('explain')?.items[0]?.id).toBe('e1')
     expect(getCachedRetentionDays()).toBe(90)
+  })
+
+  it('invalidates other history caches while preserving the active one', () => {
+    setCachedVoiceHistory([sampleVoice])
+    setCachedActionHistory('translate', [sampleAction('t1', 'translate')])
+    setCachedActionHistory('polish', [sampleAction('p1', 'polish')])
+    setCachedActionHistory('explain', [sampleAction('e1', 'explain')])
+
+    invalidateOtherHistoryCaches('polish')
+    expect(getCachedActionHistory('polish')?.items).toHaveLength(1)
+    expect(getCachedVoiceHistory()).toBeNull()
+    expect(getCachedActionHistory('translate')).toBeNull()
+    expect(getCachedActionHistory('explain')).toBeNull()
   })
 })

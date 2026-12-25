@@ -129,6 +129,7 @@ export function Hub() {
       }
       if (next.status !== 'ready') {
         setPickingLanguage(false)
+        runningRef.current = false
       } else if (isNewGen) {
         // 预拉取默认翻译语言，点开语言选择器瞬间即高亮默认项。
         const genAtRequest = nextGen
@@ -141,7 +142,9 @@ export function Hub() {
           })
           .catch(() => {})
       }
-      notifyReady(next.readySeq)
+      if (next.status === 'ready' || next.status === 'empty' || next.status === 'error') {
+        notifyReady(next.readySeq)
+      }
     }
     // WebView2 默认右键菜单是块黑底矩形面板——抑制掉；右键 = 收起（toggle 手势）。
     const preventContextMenu = (event: Event) => event.preventDefault()
@@ -280,17 +283,23 @@ export function Hub() {
         </div>
       )}
 
-      {/* ready 选区预览（top / bottom 自适应）。 */}
-      {state.status === 'ready' && state.preview && !pickingLanguage && (
+      {/* ready 选区预览 / 动作内联错误提示（top / bottom 自适应）。 */}
+      {state.status === 'ready' && (state.message || state.preview) && !pickingLanguage && (
         <div
           className={cn(
             'pointer-events-none absolute inset-x-0 flex justify-center px-4',
             infoAtBottom ? 'bottom-4' : 'top-4',
           )}
         >
-          <div className="max-w-full truncate rounded-full bg-popover/70 px-3 py-1 text-[10px] text-muted-foreground ring-1 ring-border/60">
-            {state.preview}
-          </div>
+          {state.message ? (
+            <div className="max-w-full whitespace-normal break-words rounded-2xl bg-destructive/90 px-3 py-1 text-center text-[11px] font-medium leading-snug text-destructive-foreground shadow-md ring-1 ring-destructive/30">
+              {state.message}
+            </div>
+          ) : (
+            <div className="max-w-full truncate rounded-full bg-popover/70 px-3 py-1 text-[10px] text-muted-foreground ring-1 ring-border/60">
+              {state.preview}
+            </div>
+          )}
         </div>
       )}
 

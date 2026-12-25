@@ -1881,7 +1881,9 @@ export default function SettingsPage() {
   const highlightSettingTimerRef = useRef<number | null>(null)
   const programmaticScrollTimerRef = useRef<number | null>(null)
   const programmaticScrollRef = useRef(false)
+  const composingRef = useRef(false)
 
+  const [searchInputValue, setSearchInputValue] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [searchDropdownOpen, setSearchDropdownOpen] = useState(false)
   const [selectedResultIndex, setSelectedResultIndex] = useState(0)
@@ -2390,21 +2392,31 @@ export default function SettingsPage() {
   )
   const hasAnyMatchedSection = !isSearching || searchSummary.matchedSectionIds.size > 0
 
-  // 快捷键 Ctrl/Cmd+F 聚焦设置搜索框（并拦截 WebView 原生查找栏）。
+  // 搜索过滤后，若当前激活分区已被过滤隐藏，则自动落到首个命中的可见分区。
+  useEffect(() => {
+    if (!isSearching || searchSummary.matchedSectionIds.size === 0) return
+    if (!searchSummary.matchedSectionIds.has(activeSectionId)) {
+      const firstMatched = visibleSections.find((s) => searchSummary.matchedSectionIds.has(s.id))
+      if (firstMatched) setActiveSectionId(firstMatched.id)
+    }
+  }, [activeSectionId, isSearching, searchSummary.matchedSectionIds, visibleSections])
+
+  // 快捷键 Ctrl/Cmd+F 聚焦设置搜索框（并拦截 WebView 原生查找栏；弹窗打开时让位弹窗）。
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (logDialogOpen || changelogOpen) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
         event.preventDefault()
         searchInputRef.current?.focus()
         searchInputRef.current?.select()
-        if (searchQuery.trim()) {
+        if (searchInputValue.trim()) {
           setSearchDropdownOpen(true)
         }
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [searchQuery])
+  }, [changelogOpen, logDialogOpen, searchInputValue])
 
   // 点击搜索框与下拉面板之外时收起浮层（保留搜索过滤结果便于就地编辑）。
   useEffect(() => {
@@ -2510,7 +2522,7 @@ export default function SettingsPage() {
     } else if (rightDelta > -12) {
       strip.scrollTo({ left: strip.scrollLeft + rightDelta + 12, behavior: 'smooth' })
     }
-  }, [activeSectionId])
+  }, [activeSectionId, isSearching])
 
   // ScrollSpy：监听主滚动容器滚动，实时更新当前可视分区高亮。
   useEffect(() => {
@@ -2613,6 +2625,8 @@ export default function SettingsPage() {
   )
 
   const handleClearSearch = useCallback(() => {
+    composingRef.current = false
+    setSearchInputValue('')
     setSearchQuery('')
     setSearchDropdownOpen(false)
     searchInputRef.current?.focus()
@@ -2656,17 +2670,46 @@ export default function SettingsPage() {
               aria-expanded={searchDropdownOpen && isSearching}
               aria-controls="settings-search-results"
               aria-autocomplete="list"
-              value={searchQuery}
+              aria-activedescendant={
+                searchDropdownOpen && visibleSearchResults[selectedResultIndex]
+                  ? `settings-search-option-${visibleSearchResults[selectedResultIndex].entry.id}`
+                  : undefined
+              }
+              value={searchInputValue}
               placeholder={t('settings.search.placeholder')}
               onFocus={() => {
-                if (trimmedQuery) setSearchDropdownOpen(true)
+                if (searchInputValue.trim()) setSearchDropdownOpen(true)
+              }}
+              onCompositionStart={() => {
+                composingRef.current = true
+              }}
+              onCompositionEnd={(event) => {
+                composingRef.current = false
+                const next = event.currentTarget.value
+                setSearchInputValue(next)
+                setSearchQuery(next)
+                setSearchDropdownOpen(next.trim().length > 0)
               }}
               onChange={(event) => {
                 const next = event.target.value
+                setSearchInputValue(next)
+                if (
+                  composingRef.current ||
+                  (event.nativeEvent instanceof InputEvent && event.nativeEvent.isComposing)
+                ) {
+                  return
+                }
                 setSearchQuery(next)
                 setSearchDropdownOpen(next.trim().length > 0)
               }}
               onKeyDown={(event) => {
+                if (
+                  composingRef.current ||
+                  event.nativeEvent.isComposing ||
+                  event.keyCode === 229
+                ) {
+                  return
+                }
                 if (event.key === 'ArrowDown' && visibleSearchResults.length > 0) {
                   event.preventDefault()
                   setSearchDropdownOpen(true)
@@ -2688,7 +2731,7 @@ export default function SettingsPage() {
                     visibleSearchResults[selectedResultIndex] ?? visibleSearchResults[0]
                   if (picked) handleSelectSearchEntry(picked.entry)
                 } else if (event.key === 'Escape') {
-                  if (searchQuery) {
+                  if (searchInputValue) {
                     event.preventDefault()
                     handleClearSearch()
                   } else {
@@ -2699,7 +2742,7 @@ export default function SettingsPage() {
               }}
               className="no-drag h-9 bg-card/90 pl-9 pr-16 text-[13px]"
             />
-            {searchQuery ? (
+            {searchInputValue ? (
               <button
                 type="button"
                 onClick={handleClearSearch}
@@ -2711,7 +2754,7 @@ export default function SettingsPage() {
               </button>
             ) : (
               <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-border/80 bg-secondary/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline-block">
-                {t('settings.search.shortcutHint')}
+                {platform === 'darwin' ? '⌘F' : t('settings.search.shortcutHint')}
               </kbd>
             )}
 
@@ -2735,14 +2778,15 @@ export default function SettingsPage() {
                       return (
                         <button
                           key={entry.id}
+                          id={`settings-search-option-${entry.id}`}
                           type="button"
                           role="option"
                           aria-selected={active}
                           onMouseEnter={() => setSelectedResultIndex(idx)}
                           onMouseDown={(event) => {
                             event.preventDefault()
-                            handleSelectSearchEntry(entry)
                           }}
+                          onClick={() => handleSelectSearchEntry(entry)}
                           className={cn(
                             'flex w-full cursor-pointer items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors',
                             active ? 'bg-accent text-accent-foreground' : 'hover:bg-secondary/70',

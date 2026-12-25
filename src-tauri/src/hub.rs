@@ -180,14 +180,28 @@ async fn wait_renderer_ready(token: u64, timeout_ms: u64) {
     }
 }
 
-/// hub 渲染层挂载兜底拉取最近一次推送的状态（防冷启动重建窗口时丢首包）。
-pub(crate) fn current_payload() -> Value {
-    if let Some(payload) = LAST_PAYLOAD
+/// 清除最近一次推送的状态缓存，避免下次冷启动重建 hub 窗口时读到已过期的旧选区或旧提醒。
+fn clear_last_payload() {
+    *LAST_PAYLOAD
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-    {
-        return payload;
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// hub 渲染层挂载兜底拉取最近一次推送的状态（防冷启动重建窗口时丢首包）。
+/// 若当前既无展开中的 Hub 会话也无活跃轻提醒，一律返回 `idle`，绝不回放历史陈旧状态。
+pub(crate) fn current_payload() -> Value {
+    let has_active_notice = {
+        let seq = READY_SEQ.load(Ordering::SeqCst);
+        seq > 0 && READY_ACK.load(Ordering::SeqCst) < seq
+    };
+    if is_open() || has_active_notice {
+        if let Some(payload) = LAST_PAYLOAD
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return payload;
+        }
     }
     json!({
         "status": "idle",
@@ -611,10 +625,24 @@ pub fn run_hub_action<R: Runtime>(
     if gen == 0 {
         return Ok(());
     }
+    // 在 Hub 仍展开期间发生前置校验或并发失败时，保留圆环与选区并内联展示错误提示，
+    // 避免直接切到 `status: "error"` 导致圆环与错误文字同时消失、窗口变透明卡屏。
+    let emit_inline_error = |message: &str| {
+        let preview: String = lock_hub_selection()
+            .as_deref()
+            .map(|s| s.chars().take(80).collect())
+            .unwrap_or_default();
+        hub_status(
+            app,
+            "ready",
+            json!({ "preview": preview, "message": message, "notice": false }),
+        );
+    };
+
     let action = match SelectionAction::parse(action_raw) {
         Ok(action) => action,
         Err(message) => {
-            hub_status(app, "error", json!({ "message": message }));
+            emit_inline_error(&message);
             return Err(message);
         }
     };
@@ -627,7 +655,7 @@ pub fn run_hub_action<R: Runtime>(
 
     let Some(_busy) = BusyGuard::acquire() else {
         let message = "有其他选区任务正在进行，请稍后再试。".to_string();
-        hub_status(app, "error", json!({ "message": message }));
+        emit_inline_error(&message);
         return Err(message);
     };
 
@@ -662,7 +690,7 @@ pub fn run_hub_action<R: Runtime>(
         .map(|s| s.config.load())
         .unwrap_or_default();
     if let Err(message) = translate::gate_action(&config, action) {
-        hub_status(app, "error", json!({ "message": message }));
+        emit_inline_error(&message);
         return Err(message);
     }
 
@@ -719,6 +747,7 @@ fn close_generation<R: Runtime>(app: &AppHandle<R>, want: Option<u64>) {
         HUB_OPEN.store(false, Ordering::SeqCst);
     }
     *lock_hub_selection() = None;
+    clear_last_payload();
     if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
         if window.is_visible().unwrap_or(false) {
             if let Err(e) = window.hide() {

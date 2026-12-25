@@ -92,6 +92,12 @@ describe('settings-search', () => {
 
     const scoped = searchSettingsEntries(entries, '语音 热词')
     expect(scoped[0].entry.id).toBe('hotwords')
+
+    const singleCjk = searchSettingsEntries(entries, '词')
+    expect(singleCjk.map((m) => m.entry.id)).toContain('hotwords')
+
+    const singleAsciiNoise = searchSettingsEntries(entries, 'z')
+    expect(singleAsciiNoise).toEqual([])
   })
 
   it('summarizes matched sections cleanly', () => {

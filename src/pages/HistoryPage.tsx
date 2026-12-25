@@ -26,6 +26,7 @@ import {
   clearCachedVoiceHistory,
   getCachedRetentionDays,
   getCachedVoiceHistory,
+  invalidateOtherHistoryCaches,
   prefetchRemainingHistoryCaches,
   setCachedRetentionDays,
   setCachedVoiceHistory,
@@ -165,6 +166,7 @@ export default function HistoryPage() {
       void loadHistory(true)
     })
     const unsubHistory = window.electronAPI.onHistoryUpdated?.(() => {
+      invalidateOtherHistoryCaches('voice')
       void loadHistory(true)
     })
     const unsubConfig = window.electronAPI.onConfigUpdated((nextConfig) => {

@@ -114,6 +114,9 @@ export function useVirtualList(
         observedRef.current.delete(key)
       }
     }
+    for (const key of [...measureRefCacheRef.current.keys()]) {
+      if (!alive.has(key)) measureRefCacheRef.current.delete(key)
+    }
   }, [rows])
 
   // 滚动容器 = 布局的 .vk-scroll；在首帧绘制前（useLayoutEffect）同步测量视口尺寸，

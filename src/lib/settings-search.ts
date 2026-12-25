@@ -64,6 +64,10 @@ function tokenizeQuery(query: string): string[] {
     .filter((token) => token.length > 0)
 }
 
+function isSingleAsciiLetter(token: string): boolean {
+  return token.length === 1 && /^[a-z0-9]$/i.test(token)
+}
+
 function scoreField(
   text: string,
   tokens: readonly string[],
@@ -108,12 +112,13 @@ export function searchSettingsEntries(
     let score = 0
 
     for (const token of tokens) {
+      const allowDesc = !isSingleAsciiLetter(token)
       const inTitle = titleLower.includes(token)
       const inKeywords = keywordsLower.some((kw) => kw.includes(token))
-      const inDesc = descLower.includes(token)
-      const inSectionTitle = sectionTitleLower.includes(token)
-      const inSectionDesc = sectionDescLower.includes(token)
-      const inId = idLower.includes(token)
+      const inDesc = allowDesc && descLower.includes(token)
+      const inSectionTitle = allowDesc && sectionTitleLower.includes(token)
+      const inSectionDesc = allowDesc && sectionDescLower.includes(token)
+      const inId = allowDesc && idLower.includes(token)
 
       if (!inTitle && !inKeywords && !inDesc && !inSectionTitle && !inSectionDesc && !inId) {
         allMatched = false

@@ -1431,7 +1431,8 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
             .await
         {
             Ok((translated, usage)) if !translated.trim().is_empty() => {
-                translated_entry = Some((before_translate, translated.clone(), resolved_lang, usage));
+                translated_entry =
+                    Some((before_translate, translated.clone(), resolved_lang, usage));
                 final_text = translated;
             }
             Ok(_) => {}
@@ -1527,7 +1528,10 @@ async fn stop_session_inner<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Str
             match inject::inject_text_with_mode(&final_text, &inject_mode) {
                 Ok(inject::InjectOutcome::Injected) => {}
                 Ok(inject::InjectOutcome::Copied) => {
-                    crate::events::inject_fallback(&app, &serde_json::json!({ "reason": "copied" }));
+                    crate::events::inject_fallback(
+                        &app,
+                        &serde_json::json!({ "reason": "copied" }),
+                    );
                 }
                 Err(e) => {
                     log::warn!("text injection failed: {e}");
@@ -1975,7 +1979,10 @@ pub fn set_app_language(
         cleaned.trim().to_string()
     };
     {
-        let mut lang = state.language.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut lang = state
+            .language
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         *lang = setting.clone();
     }
     state.config.merge(&serde_json::json!({
@@ -1998,7 +2005,9 @@ pub fn set_app_language(
 }
 
 #[tauri::command]
-pub async fn get_history(state: State<'_, AppState>) -> Result<Vec<crate::history::HistoryItem>, String> {
+pub async fn get_history(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::history::HistoryItem>, String> {
     let retention_days = state.config.load().history.retention_days;
     tokio::task::spawn_blocking(move || HistoryManager::get_all_with_retention(retention_days))
         .await
@@ -2247,7 +2256,10 @@ pub fn switch_storage_root(window: WebviewWindow, target: StorageRoot) -> Result
 #[tauri::command]
 pub fn log(entry: Value) -> Result<(), String> {
     // Gate first: sub-WARN entries must cost nothing (no dir create, no I/O).
-    let level = entry.get("level").and_then(|v| v.as_str()).unwrap_or("info");
+    let level = entry
+        .get("level")
+        .and_then(|v| v.as_str())
+        .unwrap_or("info");
     if !matches!(level, "warn" | "error") {
         return Ok(());
     }
@@ -2290,8 +2302,19 @@ fn sanitize_log_message(message: &str) -> String {
 /// words like `task-…` intact.
 fn redact_api_key_tokens(text: &str) -> String {
     const KEY_PREFIXES: [&str; 13] = [
-        "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "AIza", "AKIA", "ASIA",
-        "xoxb-", "xoxp-", "hf_",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "AIza",
+        "AKIA",
+        "ASIA",
+        "xoxb-",
+        "xoxp-",
+        "hf_",
     ];
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -2299,9 +2322,11 @@ fn redact_api_key_tokens(text: &str) -> String {
     while i < chars.len() {
         let at_token_start = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
         let matched = at_token_start.then(|| {
-            KEY_PREFIXES
-                .iter()
-                .find(|prefix| prefix.chars().eq(chars[i..].iter().copied().take(prefix.len())))
+            KEY_PREFIXES.iter().find(|prefix| {
+                prefix
+                    .chars()
+                    .eq(chars[i..].iter().copied().take(prefix.len()))
+            })
         });
         if let Some(Some(prefix)) = matched {
             out.push_str(prefix);
@@ -2432,7 +2457,11 @@ pub fn set_overlay_hit_rect(
     // The OS-reported scale factor backs a `clamp` below (which panics on a
     // NaN bound), so treat a pathological value as 1.0 before anything uses it.
     let scale = window.scale_factor().unwrap_or(1.0);
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let window_logical = window
         .inner_size()
         .map(|size| (size.width as f64 / scale, size.height as f64 / scale))
@@ -2642,6 +2671,18 @@ pub async fn close_selection_hub(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// hub 渲染层确认当前载荷已绘制完成，唤醒隐藏待显示的 hub 窗口直接 show。
+#[tauri::command]
+pub fn hub_ready(token: u64) {
+    crate::hub::ack_ready(token);
+}
+
+/// hub 渲染层挂载兜底拉取当前状态（消除冷启动重建窗口时的首包竞态）。
+#[tauri::command]
+pub fn get_hub_state() -> Value {
+    crate::hub::current_payload()
+}
+
 /// hub 动作点击：`action` ∈ `translate` / `polish` / `explain`（非法值报错）。
 /// 校验通过后立刻关闭 Hub 圆环，并在独立结果浮窗中后台执行 LLM 交互。
 #[tauri::command]
@@ -2804,17 +2845,11 @@ pub async fn picker_insert(app: AppHandle, text: String) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(crate::windowing::PICKER_WINDOW_LABEL) {
         let _ = window.set_ignore_cursor_events(true);
     }
-    let inject_mode = app
-        .state::<AppState>()
-        .config
-        .load()
-        .inject
-        .mode;
-    let outcome = tokio::task::spawn_blocking(move || {
-        inject::inject_text_with_mode(&text, &inject_mode)
-    })
-    .await
-    .unwrap_or_else(|_| Err("注入任务异常中断。".to_string()));
+    let inject_mode = app.state::<AppState>().config.load().inject.mode;
+    let outcome =
+        tokio::task::spawn_blocking(move || inject::inject_text_with_mode(&text, &inject_mode))
+            .await
+            .unwrap_or_else(|_| Err("注入任务异常中断。".to_string()));
     match outcome {
         Ok(inject::InjectOutcome::Injected) => {}
         Ok(inject::InjectOutcome::Copied) => {
@@ -2823,7 +2858,8 @@ pub async fn picker_insert(app: AppHandle, text: String) -> Result<(), String> {
         Err(e) => {
             crate::picker::cancel_insert(gen);
             if crate::picker::current_generation() == gen {
-                if let Some(window) = app.get_webview_window(crate::windowing::PICKER_WINDOW_LABEL) {
+                if let Some(window) = app.get_webview_window(crate::windowing::PICKER_WINDOW_LABEL)
+                {
                     let _ = window.set_ignore_cursor_events(false);
                 }
             }
@@ -2998,12 +3034,10 @@ pub fn remove_user_snippet(
     text: String,
 ) -> Result<Vec<String>, String> {
     let trimmed = text.trim().to_string();
-    let list = state
-        .config
-        .update_user_snippets(move |list| {
-            list.retain(|t| t != &trimmed);
-            Ok(())
-        })?;
+    let list = state.config.update_user_snippets(move |list| {
+        list.retain(|t| t != &trimmed);
+        Ok(())
+    })?;
     if crate::picker::is_open() {
         crate::events::picker_update(&app, &crate::picker::current_payload(None));
     }
@@ -3129,9 +3163,9 @@ mod tests {
         assert_eq!(
             clamped_hit_rect(&frac, (280.0, 64.0), 1.25),
             Some(HitRect {
-                x: 12,  // floor(12.75)
+                x: 12, // floor(12.75)
                 y: 12,
-                w: 13,  // ceil(12.5)
+                w: 13, // ceil(12.5)
                 h: 13
             })
         );

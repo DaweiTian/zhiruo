@@ -60,7 +60,7 @@ overlay 窗口的待机胶囊（无边框透明窗口，由主进程定位到光
 
 ### `Hub.tsx`
 
-`hub` 窗口（`App.tsx` 按 window label 路由）的**选区快捷动作圆环面板**：右键常驻胶囊、或侧键落点「快捷 Hub」（`picker.x1Action`/`x2Action` 取 `hub`）的鼠标侧键弹出的圆环动作面板（翻译 / 润色改写 / 解释说明三扇区，几何见 `lib/hub-geometry.ts`）。侧键唤出以**鼠标为环心**（胶囊关闭也一样可用），胶囊锚点才跟随吸附边 `dockEdge` 画半环，鼠标锚点恒完整圆环（贴边由 `edgeFromRingCenter` 兜底）。**窗体透明**（`html.overlay-html` 撤掉 body 主题底色）：只画半透明圆弧扇区与其上的浮动信息，WebView2 默认右键菜单被抑制，右键 = 收起。状态流由 Rust `hub-update` 驱动（capturing / empty / 捕获期 error 带 `notice: true` = 轻提醒形态；有选区才进 `ready` 展开圆环 + 选区预览）。仅 `ready` 态扇区可点，hover 动效（放大弹出 + 主色提亮 + 辉光，`index.css` `.hub-sector`）挂 CSS `:hover`。**点击任一动作（翻译选完目标语言、润色改写、解释说明）后，Hub 圆环立即自动关闭**，不再以半透明圆环挂在屏幕上等待模型返回；后台 LLM 交互与结果展示交由独立的 `ResultPopup.tsx`（`result` 窗口）承接。收起路径：动作点击立即自动关闭、点扇区外任意处 / 右键（语言选择器弹出时先收选择器）、以及 Windows `mouse.rs` 全局钩子的点外点击收起（仅作用于 hub 圆环，绝不影响 `result` 结果浮窗）。
+`hub` 窗口（`App.tsx` 按 window label 路由）的**选区快捷动作圆环面板**：右键常驻胶囊、或侧键落点「快捷 Hub」（`picker.x1Action`/`x2Action` 取 `hub`）的鼠标侧键弹出的圆环动作面板（翻译 / 润色改写 / 解释说明三扇区，几何见 `lib/hub-geometry.ts`）。侧键唤出以**鼠标为环心**（胶囊关闭也一样可用），胶囊锚点才跟随吸附边 `dockEdge` 画半环，鼠标锚点恒完整圆环（贴边由 `edgeFromRingCenter` 兜底）。**窗体透明**（`html.overlay-html` 撤掉 body 主题底色）：只画半透明圆弧扇区与其上的浮动信息，WebView2 默认右键菜单被抑制，右键 = 收起。状态流由 Rust `hub-update` 驱动（**捕获期隐藏窗口、绝不显示「正在读取选区…」**，有选区直接进 `ready` 展开圆环 + 选区预览；空选区显示 `notice: true` 轻提醒「当前选区没有任何内容」0.3s 后自动藏窗，锚定在环心指针旁；挂载时经 `getHubState` 兜底首包竞态，每次收到载荷经 `requestAnimationFrame` 回传 `hubReady(readySeq)` 供宿主确认绘制完成后立即 `show()`）。仅 `ready` 态扇区可点，hover 动效（放大弹出 + 主色提亮 + 辉光，`index.css` `.hub-sector`）挂 CSS `:hover`。**点击任一动作（翻译选完目标语言、润色改写、解释说明）后，Hub 圆环立即自动关闭**，不再以半透明圆环挂在屏幕上等待模型返回；后台 LLM 交互与结果展示交由独立的 `ResultPopup.tsx`（`result` 窗口）承接。收起路径：动作点击立即自动关闭、点扇区外任意处 / 右键（语言选择器弹出时先收选择器）、以及 Windows `mouse.rs` 全局钩子的点外点击收起（仅作用于 hub 圆环，绝不影响 `result` 结果浮窗）。
 
 ### `ResultPopup.tsx`
 

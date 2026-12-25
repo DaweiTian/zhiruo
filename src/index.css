@@ -690,8 +690,11 @@ html.dark .vk-seg-plate {
   }
 }
 
-/* 自定义滚动条 */
+/* 自定义滚动条：`overflow-x: clip` + `scrollbar-gutter: stable` 只锁定纵向滚动条槽位，
+   防止不同页面有/无滚动条切换时横向跳动，同时绝不在底部产生水平滚动条空槽。 */
 .vk-scroll {
+  overflow-x: clip;
+  scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in oklch, var(--muted-foreground) 32%, transparent) transparent;
 }
@@ -710,9 +713,10 @@ html.dark .vk-seg-plate {
   background-clip: padding-box;
 }
 
+/* 历史行已交由 JS `useVirtualList` 精确窗口化与测量；不再叠加 `content-visibility: auto`
+   以免在 Chromium/WebView2 中与 ResizeObserver 高度测量打架引发偶发闪落。 */
 .vk-history-row {
-  content-visibility: auto;
-  contain-intrinsic-size: 96px;
+  contain: layout style;
 }
 
 /* ============================================================

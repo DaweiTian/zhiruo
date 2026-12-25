@@ -141,6 +141,27 @@ pub fn build_style_section(style_id: &str, custom: &str) -> String {
     )
 }
 
+/// 选区 Hub「润色改写」专用的极简风格指令：只给一句精炼目标，不携带口述转写专属的
+/// 「Minimal edit rules」等冗余段落，减少 prompt token 与模型困惑、提升响应速度。
+pub fn build_polish_style_instruction(style_id: &str, custom: &str) -> String {
+    let target: String = match style_id {
+        "email" => "concise professional email tone".into(),
+        "xiaohongshu" => "lively, natural Xiaohongshu (RED) note tone".into(),
+        "weekly" => "concise weekly work report phrasing".into(),
+        "brief" => "terse, tight phrasing without redundancy".into(),
+        "english-business" => {
+            "formal workplace business register (keep the original language)".into()
+        }
+        "custom" => custom.trim().chars().take(500).collect(),
+        _ => String::new(),
+    };
+    if target.is_empty() {
+        String::new()
+    } else {
+        format!("- Target style: {target}.")
+    }
+}
+
 /// 一次精炼调用的完整 system prompt。
 ///
 /// 段落顺序（0.13 起含风格与热词）：base → 口水词 → 词表 → 热词 → 风格 → 输出规则。
@@ -298,6 +319,14 @@ mod tests {
     fn empty_hotwords_add_no_section() {
         let prompt = build_refine_system_prompt(&[], false, "default", "", &["   ".to_string()]);
         assert!(!prompt.contains("Hotword corrections"));
+    }
+
+    #[test]
+    fn polish_style_instruction_is_concise_and_skips_default() {
+        assert_eq!(build_polish_style_instruction("default", ""), "");
+        assert_eq!(build_polish_style_instruction("custom", "   "), "");
+        assert!(build_polish_style_instruction("email", "").contains("professional email"));
+        assert!(build_polish_style_instruction("custom", "简洁克制").contains("简洁克制"));
     }
 
     #[test]

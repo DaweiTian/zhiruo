@@ -479,10 +479,13 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
 - `src/hub.rs` - 选区快捷动作 hub 编排（右键常驻胶囊 / 侧键落点「快捷 Hub」
   （`picker.x1Action`/`x2Action` 取 `hub`）唤出的圆环动作面板）：
   打开即哨兵捕获选区（`translate::capture_selection_text`，文本暂存供动作点击
-  使用）。**空选区 / 捕获失败不弹圆环**：回滚会话后只留 0.5s 的轻提醒胶囊
-  （`start_notice`，载荷 `notice: true`，整窗 `set_ignore_cursor_events` 点穿）
-  再自动藏窗。`hub-update` 事件状态流（capturing → ready / empty / error；
-  **每条载荷统一带 `dockEdge` 与 `ringCenter`**）。**点击动作立即自动关闭 Hub + 独立结果浮窗**：
+  使用）。**捕获期间保持窗口隐藏、不显示「正在读取选区…」**：有选区时先在隐藏态
+  落位并推送 `ready`，待渲染层经 `hub_ready` 确认就绪后直接弹出 Hub 圆环窗口；
+  **空选区 / 捕获失败 / 选区任务占用不弹圆环**：回滚会话后显示 0.3s（300ms）的
+  「当前选区没有任何内容」（空选区）或错误轻提醒胶囊（`start_notice`，隐藏态
+  落位并等 `hub_ready` 就绪再 `show()`，整窗 `set_ignore_cursor_events` 点穿）后
+  自动藏窗。`hub-update` 事件状态流（ready / empty / error；冷启动重建窗口由
+  `get_hub_state` 兜底；**每条载荷统一带 `dockEdge`、`ringCenter` 与 `gen`**）。**点击动作立即自动关闭 Hub + 独立结果浮窗**：
   用户在 Hub 点击「翻译」（选完目标语言）、「润色改写」或「解释说明」且前置校验通过后，
   Hub 圆环**立即自动关闭**（`close_hub`），不再以半透明圆环挂在屏幕上干等模型返回；
   快照原文、目标语言、先前前台窗口与锚点后交由 `result_popup::spawn_background_action`
@@ -584,6 +587,11 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   `src/updater.rs` - 各子系统实现（详见各自文件头注释）。`audio.rs` 另含
   5 分钟会话上限常量 `SESSION_MAX_DURATION_SECONDS`（与渲染层常量同值）与
   超时判定纯函数 `session_time_limit_reached`（看门狗与单测共用）。
+  `llm.rs` 负责共享 LLM 调用：Hub 翻译 / 润色改写 / 解释说明三项采用精炼直出、
+  抗指令注入的 system prompt（翻译直接内嵌目标语言且 user 仅传纯原文，润色配极简
+  专属风格短句，解释直击要点无寒暄），按任务精细调校 `temperature` / `max_tokens`，
+  对 openai / deepseek / openrouter / tokendance 显式附带关闭隐藏思考的厂商参数
+  （HTTP 400 自动无感回退兼容严格网关），并补齐 TokenDance `X-App-URL` 请求头。
   `inject.rs` 另含流式打字机（设计 2.3）：`FocusTypewriter` 差分注入
   （`edit_plan` 稳定前缀不动、修订退格改）、启用口径 `stream_typing_allowed`
   （纯转写 + 非仅剪贴板）、`commands.rs` 的 `TypewriterUndoGuard` 保证取消 /

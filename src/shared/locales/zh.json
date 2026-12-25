@@ -237,6 +237,18 @@
     "title": "设置",
     "eyebrow": "偏好设置",
     "subtitle": "配置语音识别、润色翻译与快捷键，所有修改都会自动保存。",
+    "search": {
+      "placeholder": "搜索设置项或分区…",
+      "clear": "清除搜索",
+      "shortcutHint": "Ctrl+F",
+      "matchedCount": "找到 {{count}} 个匹配项",
+      "matchedSections": "已筛选 {{count}} 个分区",
+      "showAll": "显示全部",
+      "resultsTitle": "快速跳转",
+      "noResultsTitle": "未找到相关设置",
+      "noResultsDesc": "换个关键词试试，或直接点击下方分区跳转。",
+      "navAriaLabel": "设置分区导航"
+    },
     "descGeneral": "界面语言与启动方式",
     "descAsr": "云端识别：音频会上传到所配置的服务商。",
     "descRefine": "语音润色、翻译与快捷 Hub 共用一套大模型连接",
@@ -309,6 +321,9 @@
     },
     "asrConfig": "语音识别",
     "refineAndTranslation": "文本润色与翻译",
+    "sectionConnection": "共享模型连接",
+    "sectionRefine": "文本润色",
+    "sectionTranslation": "翻译",
     "llmConnectionHelp": "润色、语音输入翻译、快捷键翻译与快捷 Hub（翻译 / 润色 / 解释说明）共用以下模型连接。",
     "llmProvider": "模型 Provider",
     "llmProviderHelp": "当前请求端点：{{endpoint}}",
@@ -756,7 +771,7 @@
     "close": "关闭",
     "cancel": "取消",
     "pickLanguage": "翻译为",
-    "emptySelection": "没有选中任何内容",
+    "emptySelection": "当前选区没有任何内容",
     "error": "处理失败"
   },
   "result": {

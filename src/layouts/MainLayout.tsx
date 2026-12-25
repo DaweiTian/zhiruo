@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useState } from 'react'
+import { ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import {
   BookOpen,
   ChevronLeft,
@@ -23,6 +23,7 @@ import { ChangelogDialog } from '@/components/ChangelogDialog'
 interface MainLayoutProps {
   children: ReactNode
   currentRoute: string
+  onNavigate?: (path: string) => void
 }
 
 const THEME_ICONS: Record<Theme, LucideIcon> = {
@@ -49,15 +50,35 @@ function persistCollapsed(collapsed: boolean) {
   }
 }
 
-export default function MainLayout({ children, currentRoute }: MainLayoutProps) {
+export default function MainLayout({ children, currentRoute, onNavigate }: MainLayoutProps) {
   const { t } = useTranslation()
   const { theme, setTheme } = useTheme()
   const [collapsed, setCollapsed] = useState(getInitialCollapsed)
   const [changelogOpen, setChangelogOpen] = useState(false)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
 
-  const navigate = (path: string) => {
-    window.location.hash = path
-  }
+  // 路由切换时在绘制前同步归零滚动位置，避免上一个长列表的残留 scrollTop
+  // 影响新历史标签页的虚拟列表首帧位置或触发 ResizeObserver 误补偿。
+  useLayoutEffect(() => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0
+    }
+  }, [currentRoute])
+
+  const navigate = useCallback(
+    (path: string) => {
+      const normalizedCurrent = currentRoute === '' || currentRoute === '/' ? '/home' : currentRoute
+      if (normalizedCurrent === path) return
+      if (onNavigate) {
+        onNavigate(path)
+      }
+      const nextHash = `#${path}`
+      if (window.location.hash !== nextHash) {
+        window.location.hash = path
+      }
+    },
+    [currentRoute, onNavigate],
+  )
 
   const toggleCollapsed = useCallback(() => {
     setCollapsed((prev) => {
@@ -106,8 +127,14 @@ export default function MainLayout({ children, currentRoute }: MainLayoutProps) 
             : 'text-sidebar-foreground/70 hover:bg-accent hover:text-sidebar-foreground',
         )}
       >
-        {!collapsed && isActive && (
-          <span className="absolute -left-3.5 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-primary" />
+        {!collapsed && (
+          <span
+            aria-hidden="true"
+            className={cn(
+              'absolute -left-3.5 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-primary transition-[opacity,transform] duration-150',
+              isActive ? 'scale-y-100 opacity-100' : 'scale-y-50 opacity-0',
+            )}
+          />
         )}
         <Icon className={cn('opacity-90', collapsed ? 'h-5 w-5' : 'h-[18px] w-[18px]')} />
         {!collapsed && <span className="truncate">{item.label}</span>}
@@ -224,7 +251,9 @@ export default function MainLayout({ children, currentRoute }: MainLayoutProps) 
         {/* 右侧内容（左 gutter 已并入侧栏，这里只留上/右/下边距；`min-w-0` 防止内部宽内容撑破窗口右缘） */}
         <main className="min-w-0 flex-1 py-3 pr-3">
           <div className="h-full overflow-hidden rounded-2xl border bg-background">
-            <div className="vk-scroll h-full overflow-x-hidden overflow-y-auto">{children}</div>
+            <div ref={scrollContainerRef} className="vk-scroll h-full overflow-y-auto">
+              {children}
+            </div>
           </div>
         </main>
       </div>

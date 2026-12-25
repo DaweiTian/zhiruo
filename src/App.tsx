@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import MainLayout from './layouts/MainLayout'
 import HomePage from './pages/HomePage'
@@ -36,6 +36,10 @@ function App() {
     }
     window.addEventListener('hashchange', handleHashChange)
     return () => window.removeEventListener('hashchange', handleHashChange)
+  }, [])
+
+  const handleNavigate = useCallback((path: string) => {
+    setCurrentRoute(normalizeMainRoute(path))
   }, [])
 
   if (windowKind === 'background') {
@@ -78,17 +82,21 @@ function App() {
       case '/history':
         return <HistoryPage />
       case '/history/translate':
-        return <ActionHistoryPage key="translate" kind="translate" />
+        return <ActionHistoryPage kind="translate" />
       case '/history/polish':
-        return <ActionHistoryPage key="polish" kind="polish" />
+        return <ActionHistoryPage kind="polish" />
       case '/history/explain':
-        return <ActionHistoryPage key="explain" kind="explain" />
+        return <ActionHistoryPage kind="explain" />
       default:
         return <HomePage />
     }
   }
 
-  return <MainLayout currentRoute={currentRoute}>{getPage()}</MainLayout>
+  return (
+    <MainLayout currentRoute={currentRoute} onNavigate={handleNavigate}>
+      {getPage()}
+    </MainLayout>
+  )
 }
 
 export default App

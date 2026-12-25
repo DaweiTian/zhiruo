@@ -12,11 +12,10 @@
 //! **圆环仍锚定环心**——环心相对窗口的偏移（`ringCenter`，webview CSS px）
 //! 随 `hub-update` 载荷下发，渲染层据此偏移圆环 SVG。
 //!
-//! 时序：唤出 → 落位显窗（仅轻提醒胶囊形态）→ 哨兵捕获选区（`translate::capture_selection_text`，文本
-//! 暂存 [`HUB_SELECTION`]）→ **有选区才展开圆环**（ready，选区预览随行）；选区
-//! 为空 / 捕获失败 / 选区任务占用**不弹圆环**，只留 0.5s 的锚点旁轻提醒后自动
-//! 收窗（[`start_notice`]），用户可立即重试（会话已回滚，侧键是打开而非 toggle
-//! 收起）。
+//! 时序：唤出 → **静默捕获选区（不显示「正在读取选区…」悬窗）** → 有选区则直接弹出
+//! Hub 圆环面板（ready，选区预览随行）；选区为空则只显示「当前选区没有任何内容」
+//! 轻提醒悬窗 0.3s（300ms）后自动收窗（[`start_notice`]），捕获失败则提示错误后自动收窗；
+//! 用户可立即重试（会话已回滚，侧键是打开而非 toggle 收起）。
 //!
 //! **点击动作立即关闭 Hub + 独立结果浮窗（0.25）**：用户在 Hub 点击「翻译」（选完目标语言）/
 //! 「润色改写」/「解释说明」后，Hub 圆环**立即自动关闭**（不再以半透明圆环挂在屏幕上干等模型返回），
@@ -45,24 +44,39 @@ use tauri::{AppHandle, Manager, Runtime};
 /// hub 窗口逻辑尺寸（正方形）：圆环面板形态（三扇区 + 浮动信息）。
 pub const HUB_WINDOW_SIZE: f64 = 260.0;
 
-/// 「未检测到选区」轻提醒停留时长（产品定的 0.5s，原先 2s 偏长），随后自动藏窗。
-const NOTICE_EMPTY_MS: u64 = 500;
+/// 「当前选区没有任何内容」轻提醒停留时长（产品定的 0.3s），随后自动藏窗。
+const NOTICE_EMPTY_MS: u64 = 300;
 
 /// 捕获失败 / 选区任务占用类轻提醒停留时长（文案更长，多留半秒）。
 const NOTICE_ERROR_MS: u64 = 2500;
+
+/// 隐藏窗口推送新状态后等待渲染层确认就绪的上限（ms）：热窗口 1 帧（~10ms）即返回，
+/// 保证首次 show() 直接呈现最终画面、不闪空帧也不闪旧状态。
+const HUB_READY_TIMEOUT_MS: u64 = 45;
 
 /// 环心默认值 = 窗口正中（窗口无偏移摆位时渲染层的原点约定）。
 const RING_CENTER_DEFAULT: (f64, f64) = (HUB_WINDOW_SIZE / 2.0, HUB_WINDOW_SIZE / 2.0);
 
 static HUB_OPEN: AtomicBool = AtomicBool::new(false);
 static HUB_SELECTION: Mutex<Option<String>> = Mutex::new(None);
-/// 环心相对 hub 窗口左上角的偏移（webview CSS px），每次 [`open_hub`] 落位后写入。
+/// 环心相对 hub 窗口左上角的偏移（webview CSS px），每次 [`place_hub_window`] 落位后写入。
 static HUB_RING_CENTER: Mutex<(f64, f64)> = Mutex::new(RING_CENTER_DEFAULT);
 /// 最近一次落位的锚点（物理像素）：传递给结果浮窗用于舒适落位。
 static HUB_ANCHOR: Mutex<Option<(f64, f64)>> = Mutex::new(None);
 /// 轻提醒代际：[`start_notice`] 发号，[`open_hub`] 认领会话时加号废掉挂起的
 /// 自动藏窗定时器——提醒期间侧键重开，陈旧定时器绝不把新窗口藏掉。
 static NOTICE_TICK: AtomicU64 = AtomicU64::new(0);
+/// 渲染就绪握手序号：每次推送可见状态（ready / empty / error）递增，前端绘制完成
+/// 后经 `hub_ready(token)` 确认，唤醒隐藏待显示的 hub 窗口立即 `show()`。
+static READY_SEQ: AtomicU64 = AtomicU64::new(0);
+static READY_ACK: AtomicU64 = AtomicU64::new(0);
+static READY_NOTIFY: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+/// 最近一次推送给 hub 渲染层的状态载荷：供 `get_hub_state` 在冷启动重建窗口时兜底拉取。
+static LAST_PAYLOAD: Mutex<Option<Value>> = Mutex::new(None);
+
+fn ready_notify() -> &'static tokio::sync::Notify {
+    READY_NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
 
 /// hub 锚点类型：决定环心取谁、贴边半环听谁的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +87,7 @@ pub enum HubAnchor {
     Pointer,
 }
 
-/// hub 会话状态。一把小锁只动字段（开关 / 代际 / 锚点类型 / 前台快照），锁内不碰
+/// hub 会话状态。一把小锁只动字段（开关 / 代际 / 锚点类型与坐标 / 前台快照），锁内不碰
 /// 窗口 / 磁盘 / Win32（[`crate::picker`] 的 `PickerSession` 同一纪律）。
 struct HubSession {
     open_gen: u64,
@@ -81,12 +95,18 @@ struct HubSession {
     prev_foreground: isize,
     /// 跟随胶囊吸附边（仅 [`HubAnchor::Capsule`]）；鼠标锚点恒 false。
     follow_capsule_dock: bool,
+    /// 本次触发的锚点类型（捕获完成后用于落位显窗）。
+    anchor_kind: HubAnchor,
+    /// 本次触发的锚点物理像素坐标（None 时由 [`anchor_center`] 回退 overlay 中心）。
+    anchor_point: Option<(f64, f64)>,
 }
 
 static SESSION: Mutex<HubSession> = Mutex::new(HubSession {
     open_gen: 0,
     prev_foreground: 0,
     follow_capsule_dock: true,
+    anchor_kind: HubAnchor::Capsule,
+    anchor_point: None,
 });
 
 /// 代际发号器（0 保留给「关闭」，从 1 起）。
@@ -112,11 +132,12 @@ fn ring_center_json() -> Value {
 }
 
 /// 状态载荷出口：除调用方给的字段外，**每条载荷**都补上 `dockEdge`、
-/// `ringCenter` 与 `gen`。动作中段（processing / done / result）也不能丢几何
-/// ——渲染层据此重建扇区与偏移，缺字段会让贴边圆环闪回全环。
-fn hub_status<R: Runtime>(app: &AppHandle<R>, status: &str, extra: Value) {
+/// `ringCenter`、`gen` 与 `readySeq`。返回本次载荷携带的 `readySeq`，便于调用方
+/// 等待渲染层确认绘制完成后再 `show()` 窗口。
+fn hub_status<R: Runtime>(app: &AppHandle<R>, status: &str, extra: Value) -> u64 {
     let gen = current_generation();
-    let mut payload = json!({ "status": status, "gen": gen });
+    let ready_seq = READY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut payload = json!({ "status": status, "gen": gen, "readySeq": ready_seq });
     if let Some(obj) = payload.as_object_mut() {
         if let Some(extra_obj) = extra.as_object() {
             for (k, v) in extra_obj {
@@ -126,7 +147,57 @@ fn hub_status<R: Runtime>(app: &AppHandle<R>, status: &str, extra: Value) {
         obj.insert("dockEdge".into(), dock_edge_json(app));
         obj.insert("ringCenter".into(), ring_center_json());
     }
+    *LAST_PAYLOAD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(payload.clone());
     emit_hub(app, payload);
+    ready_seq
+}
+
+/// 渲染层确认 `token`（`readySeq`）对应状态已绘制完成。
+pub(crate) fn ack_ready(token: u64) {
+    if token == 0 {
+        return;
+    }
+    READY_ACK.fetch_max(token, Ordering::SeqCst);
+    ready_notify().notify_waiters();
+}
+
+/// 等待渲染层确认 `token` 对应状态已绘制完成，或达到超时 / 条件失效。
+async fn wait_renderer_ready(token: u64, timeout_ms: u64) {
+    if token == 0 || READY_ACK.load(Ordering::SeqCst) >= token {
+        return;
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        let notified = ready_notify().notified();
+        if READY_ACK.load(Ordering::SeqCst) >= token {
+            return;
+        }
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// hub 渲染层挂载兜底拉取最近一次推送的状态（防冷启动重建窗口时丢首包）。
+pub(crate) fn current_payload() -> Value {
+    if let Some(payload) = LAST_PAYLOAD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+    {
+        return payload;
+    }
+    json!({
+        "status": "idle",
+        "gen": 0,
+        "dockEdge": null,
+        "ringCenter": { "x": RING_CENTER_DEFAULT.0, "y": RING_CENTER_DEFAULT.1 },
+        "preview": "",
+        "message": "",
+        "notice": false,
+    })
 }
 
 fn lock_hub_selection() -> std::sync::MutexGuard<'static, Option<String>> {
@@ -216,8 +287,8 @@ fn place_hub_window<R: Runtime>(
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((cx, cy));
 }
 
-/// 唤出入口（右键胶囊 / 鼠标侧键）：已开则收起（toggle）；未开则定位显示
-/// hub 并捕获选区。
+/// 唤出入口（右键胶囊 / 鼠标侧键）：已展开则收起（toggle）；未开则**静默捕获选区**，
+/// 有内容才直接弹出 Hub 圆环，无内容则显示 0.3s「当前选区没有任何内容」悬窗。
 ///
 /// `center` = 锚点物理像素坐标（可见胶囊中心，或鼠标指针）。命令边界不可信：
 /// 非有限值回退 overlay 窗口中心。`anchor` 决定贴边半环跟不跟胶囊吸附边
@@ -227,43 +298,39 @@ pub async fn open_hub<R: Runtime>(
     center: Option<(f64, f64)>,
     anchor: HubAnchor,
 ) {
-    // 打开序列串行（OPEN_LOCK 内 claim → 落位 → show 同步段，无 await）；
-    // 开着再进 = 收起（toggle，与 picker.rs 同款开关语义）。
     let _open = OPEN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     // 两面板互斥（对称于 `mouse.rs` 侧键路由的互斥收起）：先收起还开着的速插面板
     // （其内部同步还焦给先前应用），再快照前台，防止把即将隐藏的 picker 记为 prev_foreground。
     crate::picker::close_picker(app);
     let initial_fg = crate::picker::current_foreground();
-    let gen = {
+    let (gen, need_hide_stale_notice) = {
         let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
-        if session.open_gen != 0 {
+        let visible_now = app
+            .get_webview_window(HUB_WINDOW_LABEL)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        if session.open_gen != 0 && visible_now {
             drop(session);
-            // 收起也持串行锁：早放锁的话另一次打开可在「读到已开」与
-            // 「无条件收起」之间抢到新代际，被这次收起误关。
+            // 圆环已经展开在屏幕上：再次触发 = 收起（toggle，与 picker.rs 同款开关语义）。
             close_hub(app);
             return;
         }
+        // 若上一次仍在静默捕获中（窗口不可见），直接换代废掉旧捕获并开启新捕获；
+        // 若屏幕上只有残留的轻提醒悬窗，先加号废掉其自动隐藏定时器并立即藏窗。
+        let had_stale_notice = session.open_gen == 0 && visible_now;
         session.open_gen = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
         session.prev_foreground = initial_fg;
         session.follow_capsule_dock = anchor == HubAnchor::Capsule;
-        // 置位在 show 之前（同 PICKER_OPEN）：建窗 / 捕获期间的点外
-        // 点击也要能走到收起路径。加号废掉挂起的轻提醒自动藏窗定时器。
+        session.anchor_kind = anchor;
+        session.anchor_point = center.filter(|(x, y)| x.is_finite() && y.is_finite());
+        // 置位在捕获之前（同 PICKER_OPEN）：捕获期间的点外点击也要能走到收起路径。
+        // 加号废掉挂起的轻提醒自动藏窗定时器。
         NOTICE_TICK.fetch_add(1, Ordering::SeqCst);
         HUB_OPEN.store(true, Ordering::SeqCst);
-        session.open_gen
+        (session.open_gen, had_stale_notice)
     };
     *lock_hub_selection() = None;
 
-    let mut window = match crate::windowing::ensure_hub_window(app) {
-        Some(window) => window,
-        None => {
-            log::warn!("hub: hub window unavailable");
-            drop(_open);
-            rollback_open(gen);
-            crate::events::session_error(app, &json!({ "message": "快捷动作面板窗口不可用。" }));
-            return;
-        }
-    };
     // 绝不把 hub / picker / result / main / overlay / session 自身记为 prev_foreground；
     // 打开 hub 绝不动结果浮窗。
     let is_own_fg = is_own_window(app, initial_fg);
@@ -273,34 +340,27 @@ pub async fn open_hub<R: Runtime>(
             session.prev_foreground = 0;
         }
     }
-    if place_show_hub(app, &window, center).is_err() {
-        // 极小概率竞态：空闲销毁恰好撞上本次打开（show 落在销毁之后）。
-        // 重建后整套落位再试一次，仍失败才回滚放弃（picker 同款）。
-        log::warn!("hub: show failed; rebuilding once and retrying");
-        let Some(rebuilt) = crate::windowing::ensure_hub_window(app) else {
-            drop(_open);
-            rollback_open(gen);
-            return;
-        };
-        if place_show_hub(app, &rebuilt, center).is_err() {
-            drop(_open);
-            rollback_open(gen);
-            return;
-        }
-        // 重试成功必须换绑新句柄：旧的已销毁，竞态复查拿旧句柄会静默失败。
-        window = rebuilt;
+
+    // 静默捕获阶段**绝不 show 窗口**（隐藏「正在读取选区…」）；若刚有旧轻提醒残留在屏则先隐藏。
+    let Some(window) = crate::windowing::ensure_hub_window(app) else {
+        log::warn!("hub: hub window unavailable");
+        drop(_open);
+        rollback_open(gen);
+        crate::events::session_error(app, &json!({ "message": "快捷动作面板窗口不可用。" }));
+        return;
+    };
+    if need_hide_stale_notice {
+        let _ = window.hide();
     }
+    let _ = window.set_ignore_cursor_events(true);
+    crate::windowing::harden_overlay_window(&window);
     // 打开序列到此结束：释放串行锁再进捕获 await 段。
     drop(_open);
 
-    // 竞态复查：show 期间被收起 / 换代的话按代际归属收场——「已关」藏窗，
-    // 「已换新一代」绝不动新会话的可见性。
+    // 竞态复查：准备期间被收起 / 换代的话直接退出。
     if !open_still_current(&window, gen) {
         return;
     }
-
-    // 捕获阶段只显示轻提醒胶囊（notice → 渲染层不画圆环），文案「正在读取选区…」。
-    hub_status(app, "capturing", json!({ "notice": true }));
 
     // 捕获与翻译快捷键互斥：拿不到锁就明说，不排队插队。
     let Some(_busy) = BusyGuard::acquire() else {
@@ -310,15 +370,16 @@ pub async fn open_hub<R: Runtime>(
         rollback_open(gen);
         start_notice(
             app,
+            center,
             "error",
             json!({ "message": "有其他选区任务正在进行，请稍后再试。" }),
             NOTICE_ERROR_MS,
-        );
+        )
+        .await;
         return;
     };
-    // 等触发按键松开稳定后再发 Ctrl+C，避免按键事件干扰前台应用选区
-    // （与翻译快捷键的 HOTKEY_RELEASE_DELAY_MS 同一理由）。
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    // 等触发按键松开稳定后再发 Ctrl+C，避免按键事件干扰前台应用选区。
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     let captured = translate::capture_selection_text().await;
 
     // 捕获期间可能已被收起或换代（点外收起 → 侧键重开）：丢弃迟到结果。
@@ -333,21 +394,70 @@ pub async fn open_hub<R: Runtime>(
             if !commit_selection_if(gen, Some(text)) {
                 return;
             }
-            // 有选区才展开圆环：收点穿，扇区 / 背景点击回到渲染层。
-            if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
-                let _ = window.set_ignore_cursor_events(false);
-            }
-            hub_status(app, "ready", json!({ "preview": preview }));
+            show_ready_hub(app, gen, center, preview).await;
         }
         Ok(None) => {
-            // 空选区不弹圆环浮窗：回滚会话（侧键可立即重试），只留 0.5s 轻提醒。
+            // 空选区不弹圆环：回滚会话（侧键可立即重试），只显示 0.3s「当前选区没有任何内容」。
             rollback_open(gen);
-            start_notice(app, "empty", json!({}), NOTICE_EMPTY_MS);
+            start_notice(app, center, "empty", json!({}), NOTICE_EMPTY_MS).await;
         }
         Err(message) => {
             rollback_open(gen);
-            start_notice(app, "error", json!({ "message": message }), NOTICE_ERROR_MS);
+            start_notice(
+                app,
+                center,
+                "error",
+                json!({ "message": message }),
+                NOTICE_ERROR_MS,
+            )
+            .await;
         }
+    }
+}
+
+/// 有选区时：在隐藏态完成落位与圆环渲染，待渲染层确认就绪后直接弹出 Hub 圆环窗口。
+async fn show_ready_hub<R: Runtime>(
+    app: &AppHandle<R>,
+    gen: u64,
+    center: Option<(f64, f64)>,
+    preview: String,
+) {
+    let Some(mut window) = crate::windowing::ensure_hub_window(app) else {
+        rollback_open(gen);
+        return;
+    };
+    prepare_hub_window(app, &window, center, false);
+    // 隐藏态先推送 ready 状态，让常驻热 WebView 在显窗前就渲染好圆环与选区预览。
+    let ready_seq = hub_status(app, "ready", json!({ "preview": preview }));
+    wait_renderer_ready(ready_seq, HUB_READY_TIMEOUT_MS).await;
+
+    if current_generation() != gen {
+        let _ = window.hide();
+        return;
+    }
+
+    if window.show().is_err() {
+        log::warn!("hub: show failed; rebuilding once and retrying");
+        let Some(rebuilt) = crate::windowing::ensure_hub_window(app) else {
+            rollback_open(gen);
+            return;
+        };
+        prepare_hub_window(app, &rebuilt, center, false);
+        let retry_seq = hub_status(app, "ready", json!({ "preview": preview }));
+        wait_renderer_ready(retry_seq, HUB_READY_TIMEOUT_MS).await;
+        if current_generation() != gen {
+            let _ = rebuilt.hide();
+            return;
+        }
+        if rebuilt.show().is_err() {
+            rollback_open(gen);
+            return;
+        }
+        window = rebuilt;
+    }
+    // show 期间可能被点外收起 / 动作立即关闭：复查代际，已关则立刻藏回去。
+    if !open_still_current(&window, gen) {
+        return;
     }
 }
 
@@ -379,24 +489,19 @@ fn open_still_current<R: Runtime>(window: &tauri::WebviewWindow<R>, gen: u64) ->
     false
 }
 
-/// 落位 + 硬化 + show（open 的公共尾段；销毁竞态重试路径复用同一套动作）。
-///
-/// 打开序列一律从圆环尺寸起手，且捕获阶段只有轻提醒胶囊：整窗点穿
-/// （`set_ignore_cursor_events`），不挡用户对下层应用的操作；展开圆环
-/// （ready）时再收回来接管点击。`set_size` 只改尺寸不动位置，
-/// 随后的 [`place_hub_window`] 按锚点重摆。
-fn place_show_hub<R: Runtime>(
+/// 隐藏态准备窗口几何、鼠标穿透开关与窗口硬化（不调用 `show()`）。
+fn prepare_hub_window<R: Runtime>(
     app: &AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
     center: Option<(f64, f64)>,
-) -> tauri::Result<()> {
+    ignore_cursor: bool,
+) {
     let _ = window.set_size(tauri::LogicalSize::new(HUB_WINDOW_SIZE, HUB_WINDOW_SIZE));
-    let _ = window.set_ignore_cursor_events(true);
+    let _ = window.set_ignore_cursor_events(ignore_cursor);
     if let Some(anchor) = anchor_center(app, center) {
         place_hub_window(app, window, anchor);
     }
     crate::windowing::harden_overlay_window(window);
-    window.show()
 }
 
 /// 打开序列中途失败的回滚：仅当仍是本代时清会话（不误伤后来者）。
@@ -406,6 +511,7 @@ fn rollback_open(gen: u64) {
         session.open_gen = 0;
         session.prev_foreground = 0;
         session.follow_capsule_dock = true;
+        session.anchor_point = None;
         HUB_OPEN.store(false, Ordering::SeqCst);
         drop(session);
         *lock_hub_selection() = None;
@@ -420,33 +526,51 @@ fn current_generation() -> u64 {
         .open_gen
 }
 
-/// 轻提醒（无选区 / 捕获失败 / 选区任务占用）：只留锚点旁的状态胶囊，**不弹
-/// 圆环**，`dwell_ms` 后自动藏窗。调用方先 [`rollback_open`] 回滚会话，所以
-/// `is_open()` 为 false——期间侧键 / 胶囊右键是重新打开（重试）而不是 toggle
-/// 收起。代际（`NOTICE_TICK`）保证「提醒期间重开」后陈旧定时器绝不把新会话
-/// 的窗口藏掉。
-fn start_notice<R: Runtime>(app: &AppHandle<R>, status: &str, extra: Value, dwell_ms: u64) {
+/// 轻提醒（当前选区没有任何内容 / 捕获失败 / 选区任务占用）：在隐藏态落位并推送
+/// 提醒胶囊，等渲染层绘制就绪后再显窗，停留 `dwell_ms`（空选区 300ms）后自动藏窗。
+/// 调用方先 [`rollback_open`] 回滚会话，所以 `is_open()` 为 false——期间侧键 /
+/// 胶囊右键是重新打开（重试）而不是 toggle 收起。代际（`NOTICE_TICK`）保证
+/// 「提醒期间重开」后陈旧收尾绝不干扰新会话的窗口。
+async fn start_notice<R: Runtime>(
+    app: &AppHandle<R>,
+    center: Option<(f64, f64)>,
+    status: &str,
+    extra: Value,
+    dwell_ms: u64,
+) {
     let tick = NOTICE_TICK.fetch_add(1, Ordering::SeqCst) + 1;
     let mut payload = extra;
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("notice".into(), json!(true));
     }
-    hub_status(app, status, payload);
-    let app = app.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(dwell_ms)).await;
-        // 仍是本条提醒、且没有新 hub 会话占用窗口才收。
-        if NOTICE_TICK.load(Ordering::SeqCst) != tick || is_open() {
-            return;
-        }
-        if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
-            if window.is_visible().unwrap_or(false) {
-                if let Err(e) = window.hide() {
-                    log::warn!("hub: notice hide failed: {e}");
-                }
+
+    let Some(window) = crate::windowing::ensure_hub_window(app) else {
+        return;
+    };
+    prepare_hub_window(app, &window, center, true);
+    let ready_seq = hub_status(app, status, payload);
+    wait_renderer_ready(ready_seq, HUB_READY_TIMEOUT_MS).await;
+
+    if NOTICE_TICK.load(Ordering::SeqCst) != tick || is_open() {
+        return;
+    }
+    if let Err(e) = window.show() {
+        log::warn!("hub: notice show failed: {e}");
+        return;
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(dwell_ms)).await;
+    // 仍是本条提醒、且没有新 hub 会话占用窗口才收。
+    if NOTICE_TICK.load(Ordering::SeqCst) != tick || is_open() {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(HUB_WINDOW_LABEL) {
+        if window.is_visible().unwrap_or(false) {
+            if let Err(e) = window.hide() {
+                log::warn!("hub: notice hide failed: {e}");
             }
         }
-    });
+    }
 }
 
 fn is_own_window<R: Runtime>(app: &AppHandle<R>, hwnd: isize) -> bool {
@@ -510,17 +634,26 @@ pub fn run_hub_action<R: Runtime>(
     let original = lock_hub_selection().clone();
     let Some(original) = original else {
         // 选区在动作点击前已漂移 / 消失：与捕获空选区同款处理——不摆着一张
-        // 只读圆环，回滚后只留轻提醒，自动收窗。
+        // 只读圆环，回滚后显示 0.3s「当前选区没有任何内容」轻提醒，自动收窗。
+        let center = {
+            let session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
+            session.anchor_point
+        };
         if current_generation() != gen {
             return Ok(());
         }
         rollback_open(gen);
-        start_notice(
-            app,
-            "empty",
-            json!({ "message": "未检测到选区：请先选中文字再试。" }),
-            NOTICE_EMPTY_MS,
-        );
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            start_notice(
+                &app_clone,
+                center,
+                "empty",
+                json!({ "message": "当前选区没有任何内容" }),
+                NOTICE_EMPTY_MS,
+            )
+            .await;
+        });
         return Ok(());
     };
 
@@ -582,6 +715,7 @@ fn close_generation<R: Runtime>(app: &AppHandle<R>, want: Option<u64>) {
         session.open_gen = 0;
         session.prev_foreground = 0;
         session.follow_capsule_dock = true;
+        session.anchor_point = None;
         HUB_OPEN.store(false, Ordering::SeqCst);
     }
     *lock_hub_selection() = None;
@@ -596,12 +730,36 @@ fn close_generation<R: Runtime>(app: &AppHandle<R>, want: Option<u64>) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn hub_action_labels_parse_all_three_actions() {
         use crate::translate::SelectionAction;
-        assert_eq!(SelectionAction::parse("translate"), Ok(SelectionAction::Translate));
-        assert_eq!(SelectionAction::parse("polish"), Ok(SelectionAction::Polish));
-        assert_eq!(SelectionAction::parse("explain"), Ok(SelectionAction::Explain));
+        assert_eq!(
+            SelectionAction::parse("translate"),
+            Ok(SelectionAction::Translate)
+        );
+        assert_eq!(
+            SelectionAction::parse("polish"),
+            Ok(SelectionAction::Polish)
+        );
+        assert_eq!(
+            SelectionAction::parse("explain"),
+            Ok(SelectionAction::Explain)
+        );
         assert!(SelectionAction::parse("unknown").is_err());
+    }
+
+    #[test]
+    fn hub_empty_notice_dwell_is_300ms() {
+        assert_eq!(NOTICE_EMPTY_MS, 300);
+    }
+
+    #[test]
+    fn ack_ready_monotonically_advances_ack_token() {
+        let before = READY_ACK.load(Ordering::SeqCst);
+        let target = before + 1000;
+        ack_ready(target);
+        assert!(READY_ACK.load(Ordering::SeqCst) >= target);
     }
 }

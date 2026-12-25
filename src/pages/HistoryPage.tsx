@@ -22,6 +22,14 @@ import {
 import { DEFAULT_HISTORY_RETENTION_DAYS } from '@/shared/constants'
 import { getLocale } from '@/shared/i18n'
 import { normalizeHistoryConfig } from '@/lib/history-utils'
+import {
+  clearCachedVoiceHistory,
+  getCachedRetentionDays,
+  getCachedVoiceHistory,
+  prefetchRemainingHistoryCaches,
+  setCachedRetentionDays,
+  setCachedVoiceHistory,
+} from '@/lib/history-cache'
 import { cn } from '@/lib/utils'
 import { useVirtualList } from '@/lib/useVirtualList'
 import { VoiceWave } from '@/components/VoiceWave'
@@ -46,12 +54,17 @@ const ITEM_ROW_ESTIMATE = 116
 
 export default function HistoryPage() {
   const { t, i18n } = useTranslation()
+  const initialCache = React.useRef(getCachedVoiceHistory()).current
   const [searchQuery, setSearchQuery] = React.useState('')
   const [sortOrder, setSortOrder] = React.useState<'newest' | 'oldest'>('newest')
-  const [items, setItems] = React.useState<HistoryItem[]>([])
-  const [loading, setLoading] = React.useState(true)
-  const [selectedId, setSelectedId] = React.useState<string | null>(null)
-  const [retentionDays, setRetentionDays] = React.useState(DEFAULT_HISTORY_RETENTION_DAYS)
+  const [items, setItems] = React.useState<HistoryItem[]>(() => initialCache?.items ?? [])
+  const [loading, setLoading] = React.useState<boolean>(() => initialCache === null)
+  const [selectedId, setSelectedId] = React.useState<string | null>(
+    () => initialCache?.items[0]?.id ?? null,
+  )
+  const [retentionDays, setRetentionDays] = React.useState<number>(
+    () => getCachedRetentionDays() ?? DEFAULT_HISTORY_RETENTION_DAYS,
+  )
   const [copiedDetailId, setCopiedDetailId] = React.useState<string | null>(null)
   const copiedTimerRef = React.useRef<number | null>(null)
   const listRef = React.useRef<HTMLDivElement>(null)
@@ -108,32 +121,43 @@ export default function HistoryPage() {
     async (silent = false) => {
       const seq = ++loadSeqRef.current
       try {
-        if (!silent) setLoading(true)
+        if (!silent && !getCachedVoiceHistory()) setLoading(true)
         const [data, config] = await Promise.all([
           window.electronAPI.getHistory(),
           window.electronAPI.getConfig().catch(() => null),
         ])
         if (seq !== loadSeqRef.current) return
+        const nextRetentionDays = config
+          ? normalizeHistoryConfig(config.history).retentionDays
+          : undefined
         setItems(data)
         setSelectedId((prev) =>
           prev && data.some((item) => item.id === prev) ? prev : (data[0]?.id ?? null),
         )
-        if (config) {
-          setRetentionDays(normalizeHistoryConfig(config.history).retentionDays)
+        if (nextRetentionDays !== undefined) {
+          setRetentionDays(nextRetentionDays)
         }
+        setCachedVoiceHistory(data, nextRetentionDays)
       } catch (error) {
         console.error('Failed to load history:', error)
         if (!silent && seq === loadSeqRef.current) toast.error(t('history.loadFailed'))
       } finally {
-        if (!silent && seq === loadSeqRef.current) setLoading(false)
+        if (seq === loadSeqRef.current) setLoading(false)
       }
     },
     [t],
   )
 
+  React.useLayoutEffect(() => {
+    const scroller = listRef.current?.closest('.vk-scroll') as HTMLElement | null
+    if (scroller) scroller.scrollTop = 0
+  }, [])
+
   React.useEffect(() => {
-    void loadHistory()
-  }, [loadHistory])
+    void loadHistory(initialCache !== null).then(() => {
+      void prefetchRemainingHistoryCaches('voice')
+    })
+  }, [initialCache, loadHistory])
 
   // Refresh the list whenever a transcription completes or retention config updates.
   React.useEffect(() => {
@@ -144,7 +168,9 @@ export default function HistoryPage() {
       void loadHistory(true)
     })
     const unsubConfig = window.electronAPI.onConfigUpdated((nextConfig) => {
-      setRetentionDays(normalizeHistoryConfig(nextConfig?.history).retentionDays)
+      const days = normalizeHistoryConfig(nextConfig?.history).retentionDays
+      setRetentionDays(days)
+      setCachedRetentionDays(days)
       void loadHistory(true)
     })
     return () => {
@@ -287,6 +313,7 @@ export default function HistoryPage() {
         await window.electronAPI.deleteHistoryItem(id)
         const nextList = items.filter((item) => item.id !== id)
         setItems(nextList)
+        setCachedVoiceHistory(nextList)
         setSelectedId((prev) => {
           if (prev !== id) return prev
           if (nextList.length === 0) return null
@@ -308,6 +335,7 @@ export default function HistoryPage() {
       await window.electronAPI.clearHistory()
       setItems([])
       setSelectedId(null)
+      clearCachedVoiceHistory()
       toast.success(t('history.clearSuccess'))
     } catch (error) {
       console.error('Failed to clear history:', error)
@@ -336,14 +364,6 @@ export default function HistoryPage() {
     formattedCount: formatNumber(items.length),
   })
 
-  if (loading) {
-    return (
-      <div className="flex h-64 items-center justify-center">
-        <p className="text-muted-foreground">{t('history.loading')}</p>
-      </div>
-    )
-  }
-
   return (
     <div className="mx-auto max-w-[1040px] px-8 py-7">
       {/* 页头 */}
@@ -357,7 +377,13 @@ export default function HistoryPage() {
             {t('history.title')}
           </h1>
           <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <span>{items.length > 0 ? recordCount : t('history.empty')}</span>
+            <span>
+              {loading && items.length === 0
+                ? t('history.loading')
+                : items.length > 0
+                  ? recordCount
+                  : t('history.empty')}
+            </span>
             <span className="h-1 w-1 rounded-full bg-muted-foreground/40" />
             <button
               type="button"
@@ -412,7 +438,9 @@ export default function HistoryPage() {
         </div>
       </div>
 
-      {filteredItems.length === 0 ? (
+      {loading && items.length === 0 ? (
+        <HistoryLoadingSkeleton label={t('history.loading')} />
+      ) : filteredItems.length === 0 ? (
         <div className="mt-6 rounded-2xl border bg-card shadow-sm">
           <EmptyState
             none={items.length === 0}
@@ -530,6 +558,39 @@ export default function HistoryPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  )
+}
+
+function HistoryLoadingSkeleton({ label }: { label: string }) {
+  return (
+    <div
+      role="status"
+      aria-label={label}
+      className="mt-6 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_332px]"
+    >
+      <div className="flex flex-col gap-2.5">
+        <div className="h-5 w-24 animate-pulse rounded-md bg-muted/60" />
+        {[0, 1, 2].map((idx) => (
+          <div key={idx} className="rounded-xl border bg-card p-3.5 shadow-xs">
+            <div className="flex gap-3">
+              <div className="h-9 w-9 shrink-0 animate-pulse rounded-[10px] bg-muted/70" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="h-4 w-4/5 animate-pulse rounded bg-muted/70" />
+                <div className="h-3 w-2/5 animate-pulse rounded bg-muted/50" />
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="rounded-2xl border bg-card p-5 shadow-sm">
+        <div className="h-[34px] w-32 animate-pulse rounded bg-muted/60" />
+        <div className="mt-4 space-y-2.5">
+          <div className="h-4 w-full animate-pulse rounded bg-muted/60" />
+          <div className="h-4 w-5/6 animate-pulse rounded bg-muted/50" />
+          <div className="h-4 w-2/3 animate-pulse rounded bg-muted/40" />
+        </div>
+      </div>
     </div>
   )
 }

@@ -13,9 +13,9 @@ mod llm;
 mod mouse;
 mod picker;
 mod platform;
-mod refine_prompt;
 #[cfg(test)]
 mod refine_eval;
+mod refine_prompt;
 mod result_popup;
 mod state;
 mod stats;
@@ -317,6 +317,8 @@ pub fn run() {
             commands::translate_text,
             commands::open_selection_hub,
             commands::close_selection_hub,
+            commands::hub_ready,
+            commands::get_hub_state,
             commands::run_selection_hub_action,
             commands::copy_text,
             commands::get_result_state,

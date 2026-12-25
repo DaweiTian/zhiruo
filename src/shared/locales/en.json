@@ -237,6 +237,18 @@
     "title": "Settings",
     "eyebrow": "Preferences",
     "subtitle": "Configure speech recognition, refine & translation, and hotkeys — changes save automatically.",
+    "search": {
+      "placeholder": "Search settings or sections…",
+      "clear": "Clear search",
+      "shortcutHint": "Ctrl+F",
+      "matchedCount": "{{count}} matching settings",
+      "matchedSections": "{{count}} sections matched",
+      "showAll": "Show all",
+      "resultsTitle": "Jump to setting",
+      "noResultsTitle": "No matching settings",
+      "noResultsDesc": "Try another keyword or jump to a section below.",
+      "navAriaLabel": "Settings sections"
+    },
     "descGeneral": "Language and startup",
     "descAsr": "Cloud recognition. Audio is uploaded to your configured provider.",
     "descRefine": "Shared LLM connection for dictation refine, translation, and Quick Hub",
@@ -309,6 +321,9 @@
     },
     "asrConfig": "Speech Recognition",
     "refineAndTranslation": "Text Refinement & Translation",
+    "sectionConnection": "Shared Model Connection",
+    "sectionRefine": "Text Refinement",
+    "sectionTranslation": "Translation",
     "llmConnectionHelp": "Refinement, dictation translation, translation hotkey, and Quick Hub (translate / polish / explain) share this model connection.",
     "llmProvider": "Model Provider",
     "llmProviderHelp": "Current request endpoint: {{endpoint}}",
@@ -756,7 +771,7 @@
     "close": "Close",
     "cancel": "Cancel",
     "pickLanguage": "Translate to",
-    "emptySelection": "No text selected",
+    "emptySelection": "No content in current selection",
     "error": "Failed"
   },
   "result": {

@@ -34,7 +34,8 @@ const CLIPBOARD_WRITE_DELAY_MS: u64 = 80;
 /// 部分应用异步响应 Ctrl+C：在预算时间内轮询等待剪贴板离开哨兵值，
 /// 而不是固定睡一拍后只读一次（蓝本的单次读取是超时语义的近似）。
 const SELECTION_COPY_POLL_BUDGET_MS: u64 = 600;
-const SELECTION_COPY_POLL_INTERVAL_MS: u64 = 50;
+const SELECTION_COPY_HUB_BUDGET_MS: u64 = 450;
+const SELECTION_COPY_POLL_INTERVAL_MS: u64 = 25;
 /// 粘贴后给 GUI 时间消费内容，再把剪贴板换回原内容。
 const GUI_PASTE_SETTLE_DELAY_MS: u64 = 500;
 
@@ -247,13 +248,20 @@ pub(crate) fn write_clipboard_text(text: &str) -> Result<(), String> {
 pub(crate) async fn capture_selection(
     guard: &mut ClipboardGuard,
 ) -> Result<Option<String>, String> {
+    capture_selection_with_budget(guard, SELECTION_COPY_POLL_BUDGET_MS).await
+}
+
+async fn capture_selection_with_budget(
+    guard: &mut ClipboardGuard,
+    budget_ms: u64,
+) -> Result<Option<String>, String> {
     let sentinel = format!("{CLIPBOARD_SENTINEL_PREFIX}:{}", uuid::Uuid::new_v4());
     guard.write_owned(&sentinel)?;
     tokio::time::sleep(Duration::from_millis(CLIPBOARD_WRITE_DELAY_MS)).await;
 
     inject::simulate_copy()?;
 
-    let deadline = Instant::now() + Duration::from_millis(SELECTION_COPY_POLL_BUDGET_MS);
+    let deadline = Instant::now() + Duration::from_millis(budget_ms);
     let mut saw_sentinel = false;
     let mut last_read_error: Option<String> = None;
     loop {
@@ -435,7 +443,7 @@ async fn run<R: Runtime>(
 /// `Ok(None)` = 没有可用选区。调用方（`hub.rs`）持有 [`BusyGuard`]。
 pub(crate) async fn capture_selection_text() -> Result<Option<String>, String> {
     let mut guard = ClipboardGuard::capture();
-    let original = capture_selection(&mut guard).await?;
+    let original = capture_selection_with_budget(&mut guard, SELECTION_COPY_HUB_BUDGET_MS).await?;
     Ok(original.filter(|text| !text.trim().is_empty()))
 }
 
@@ -516,11 +524,7 @@ pub(crate) fn record_actions_sequential_later<R: Runtime>(
             for (kind, source, original, result, target_language, usage) in entries {
                 let kind_str = kind.as_str();
                 if let Err(e) = crate::stats::StatsManager::record_action(
-                    kind,
-                    source,
-                    &original,
-                    &result,
-                    usage,
+                    kind, source, &original, &result, usage,
                 ) {
                     log::warn!("stats: record {kind_str} action failed: {e}");
                 }
@@ -645,9 +649,11 @@ async fn run_with_text_for_hotkey<R: Runtime>(
         .unwrap_or_default();
 
     let (raw_processed, usage) = match action {
-        SelectionAction::Translate => translate_text_only_with_usage(app, original, target_language)
-            .await
-            .map_err(|e| (e, None))?,
+        SelectionAction::Translate => {
+            translate_text_only_with_usage(app, original, target_language)
+                .await
+                .map_err(|e| (e, None))?
+        }
         SelectionAction::Polish => llm::polish_text_with_usage(original, &config.llm_refine)
             .await
             .map_err(|e| (format!("润色失败：{e}"), None))?,
@@ -684,9 +690,7 @@ async fn run_with_text_for_hotkey<R: Runtime>(
 
     let recheck = capture_selection(guard).await;
     let matched = match &recheck {
-        Ok(Some(current)) => {
-            normalize_line_endings(current) == normalize_line_endings(original)
-        }
+        Ok(Some(current)) => normalize_line_endings(current) == normalize_line_endings(original),
         _ => false,
     };
 

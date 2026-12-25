@@ -101,20 +101,24 @@ export function useVirtualList(
   const [measureTick, setMeasureTick] = React.useState(0)
   const [viewport, setViewport] = React.useState({ top: 0, height: 0 })
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     rowsRef.current = rows
-    // 测量缓存按 key 裁剪：删除/搜索淘汰的行不再占内存（数字缓存清理即可，
-    // ref 回调缓存只是小闭包，卸载时由 React 调 null 自行解观察）。
+    // 测量缓存按 key 裁剪，并清理已脱离 DOM 的观察节点，防止历史标签切换时残留旧引用。
     const alive = new Set(rows.map((row) => row.key))
     for (const key of [...heightsRef.current.keys()]) {
       if (!alive.has(key)) heightsRef.current.delete(key)
     }
+    for (const [key, el] of [...observedRef.current.entries()]) {
+      if (!alive.has(key) || !el.isConnected) {
+        observerRef.current?.unobserve(el)
+        observedRef.current.delete(key)
+      }
+    }
   }, [rows])
 
-  // 滚动容器 = 布局的 .vk-scroll；监听 scroll/resize 维护视口矩形。
-  // 依赖 rows：列表可能尚未挂载（历史页 loading 早退时 listRef 为空），
-  // 数据到位后本 effect 重跑补挂监听。
-  React.useEffect(() => {
+  // 滚动容器 = 布局的 .vk-scroll；在首帧绘制前（useLayoutEffect）同步测量视口尺寸，
+  // 避免首次渲染以 { top: 0, height: 0 } 绘制后再二次重排造成闪跳。
+  React.useLayoutEffect(() => {
     const listEl = listRef.current
     const scroller = findScrollContainer(listEl)
     if (!scroller) return
@@ -127,7 +131,7 @@ export function useVirtualList(
         : 0
 
     const sync = () => {
-      const top = scroller.scrollTop - listTopInScroller()
+      const top = Math.max(0, scroller.scrollTop - listTopInScroller())
       const height = scroller.clientHeight
       setViewport((prev) => (prev.top === top && prev.height === height ? prev : { top, height }))
     }
@@ -140,13 +144,14 @@ export function useVirtualList(
     }
   }, [listRef, rows])
 
-  // 行高测量：ResizeObserver 写缓存；视口之上的行变高/变矮时补偿 scrollTop，
-  // 避免测量修正把可视内容推走（「估高 + 滚动锚定」缓解）。
+  // 行高测量：ResizeObserver 写缓存；视口之上的行变高/变矮且用户已滚动时补偿 scrollTop，
+  // 避免测量修正把可视内容推走；首屏（scrollTop == 0）绝不改写滚动位置，杜绝切页闪落。
   React.useEffect(() => {
     const observer = new ResizeObserver((entries) => {
       const listEl = listRef.current
       const scroller = findScrollContainer(listEl)
       let viewportTopInList = 0
+      const hasScrolled = Boolean(scroller && scroller.scrollTop > 0)
       if (scroller && listEl) {
         const listTop =
           listEl.getBoundingClientRect().top -
@@ -178,6 +183,7 @@ export function useVirtualList(
         changed = true
         const index = keyIndex.get(key)
         if (
+          hasScrolled &&
           index !== undefined &&
           prev !== undefined &&
           prevOffsets[index] + prev <= viewportTopInList
@@ -194,7 +200,7 @@ export function useVirtualList(
     // 首挂时序：ref 回调早于本 effect 执行，此前挂上的元素只登记未观察，
     // 这里补一轮 observe（无 loading 门的复用方也稳）。
     for (const el of observedRef.current.values()) {
-      observer.observe(el)
+      if (el.isConnected) observer.observe(el)
     }
     return () => {
       observer.disconnect()

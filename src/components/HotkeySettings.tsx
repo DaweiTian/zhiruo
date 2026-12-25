@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { cn } from '@/lib/utils'
 import { type HotkeyValidationMessage, validateHotkey } from '@/lib/hotkey-utils'
 import { DEFAULT_HOTKEYS } from '@/shared/constants'
 import { HotkeyRecorder } from './HotkeyRecorder'
@@ -15,6 +16,12 @@ interface HotkeyConfig {
 }
 
 interface HotkeySettingsProps {
+  id?: string
+  sectionId?: string
+  highlight?: boolean
+  highlightedItem?: string | null
+  matchedItems?: ReadonlySet<string>
+  query?: string
   value: HotkeyConfig
   originalValue: HotkeyConfig | null
   isLoading?: boolean
@@ -29,6 +36,11 @@ const getDefaultHotkeys = (): HotkeyConfig => ({
 })
 
 export function HotkeySettings({
+  id,
+  sectionId,
+  highlight = false,
+  highlightedItem = null,
+  matchedItems,
   value: config,
   originalValue,
   isLoading = false,
@@ -96,7 +108,14 @@ export function HotkeySettings({
 
   if (isLoading) {
     return (
-      <Card>
+      <Card
+        id={id}
+        data-section-id={sectionId}
+        className={cn(
+          'scroll-mt-32 rounded-2xl transition-[border-color,box-shadow] duration-300',
+          highlight && 'border-primary/70 ring-2 ring-primary/45 shadow-md',
+        )}
+      >
         <CardContent className="py-8">
           <div className="flex items-center justify-center gap-2 text-muted-foreground">
             <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-primary"></div>
@@ -108,7 +127,14 @@ export function HotkeySettings({
   }
 
   return (
-    <Card className="rounded-2xl">
+    <Card
+      id={id}
+      data-section-id={sectionId}
+      className={cn(
+        'scroll-mt-32 rounded-2xl transition-[border-color,box-shadow] duration-300',
+        highlight && 'border-primary/70 ring-2 ring-primary/45 shadow-md',
+      )}
+    >
       <CardHeader>
         <div className="flex items-center gap-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] bg-accent text-accent-foreground">
@@ -122,37 +148,64 @@ export function HotkeySettings({
       </CardHeader>
 
       <CardContent className="space-y-6">
-        <HotkeyRecorder
-          label={t('hotkey.pttLabel')}
-          value={config.pttKey}
-          onChange={(value) => handleHotkeyChange('pttKey', value)}
-          description={t('hotkey.pttHint')}
-          hasError={!!errors.pttKey}
-          errorMessage={errors.pttKey}
-          allowModifierOnly
-        />
+        <div
+          data-setting-id="hotkeyPtt"
+          className={cn(
+            'scroll-mt-32 rounded-xl px-2 py-1.5 transition-[box-shadow,background-color] duration-300',
+            matchedItems?.has('hotkeyPtt') && 'bg-primary/[0.04] ring-1 ring-primary/30',
+            highlightedItem === 'hotkeyPtt' && 'bg-primary/[0.07] ring-2 ring-primary/55',
+          )}
+        >
+          <HotkeyRecorder
+            label={t('hotkey.pttLabel')}
+            value={config.pttKey}
+            onChange={(value) => handleHotkeyChange('pttKey', value)}
+            description={t('hotkey.pttHint')}
+            hasError={!!errors.pttKey}
+            errorMessage={errors.pttKey}
+            allowModifierOnly
+          />
+        </div>
 
         <div className="border-t border-border" />
 
-        <HotkeyRecorder
-          label={t('hotkey.settingsLabel')}
-          value={config.toggleSettings}
-          onChange={(value) => handleHotkeyChange('toggleSettings', value)}
-          description={t('hotkey.settingsHint')}
-          hasError={!!errors.toggleSettings}
-          errorMessage={errors.toggleSettings}
-        />
+        <div
+          data-setting-id="hotkeySettings"
+          className={cn(
+            'scroll-mt-32 rounded-xl px-2 py-1.5 transition-[box-shadow,background-color] duration-300',
+            matchedItems?.has('hotkeySettings') && 'bg-primary/[0.04] ring-1 ring-primary/30',
+            highlightedItem === 'hotkeySettings' && 'bg-primary/[0.07] ring-2 ring-primary/55',
+          )}
+        >
+          <HotkeyRecorder
+            label={t('hotkey.settingsLabel')}
+            value={config.toggleSettings}
+            onChange={(value) => handleHotkeyChange('toggleSettings', value)}
+            description={t('hotkey.settingsHint')}
+            hasError={!!errors.toggleSettings}
+            errorMessage={errors.toggleSettings}
+          />
+        </div>
 
         <div className="border-t border-border" />
 
-        <HotkeyRecorder
-          label={t('hotkey.translateLabel')}
-          value={config.translateKey}
-          onChange={(value) => handleHotkeyChange('translateKey', value)}
-          description={t('hotkey.translateHint')}
-          hasError={!!errors.translateKey}
-          errorMessage={errors.translateKey}
-        />
+        <div
+          data-setting-id="hotkeyTranslate"
+          className={cn(
+            'scroll-mt-32 rounded-xl px-2 py-1.5 transition-[box-shadow,background-color] duration-300',
+            matchedItems?.has('hotkeyTranslate') && 'bg-primary/[0.04] ring-1 ring-primary/30',
+            highlightedItem === 'hotkeyTranslate' && 'bg-primary/[0.07] ring-2 ring-primary/55',
+          )}
+        >
+          <HotkeyRecorder
+            label={t('hotkey.translateLabel')}
+            value={config.translateKey}
+            onChange={(value) => handleHotkeyChange('translateKey', value)}
+            description={t('hotkey.translateHint')}
+            hasError={!!errors.translateKey}
+            errorMessage={errors.translateKey}
+          />
+        </div>
 
         <div className="flex items-center justify-between pt-4 border-t border-border">
           <Button variant="ghost" size="sm" onClick={handleReset}>

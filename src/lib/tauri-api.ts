@@ -65,9 +65,11 @@ export interface SetConfigResult {
 
 /** `hub-update` 事件载荷（Rust `hub::emit_hub`，选区快捷动作面板状态流）。 */
 export interface HubUpdatePayload {
-  status: 'capturing' | 'empty' | 'ready' | 'error'
+  status: 'idle' | 'capturing' | 'empty' | 'ready' | 'error'
   /** 会话代际（Rust `open_gen`）。 */
   gen?: number
+  /** 渲染就绪确认令牌：前端绘制完成后经 `hubReady(readySeq)` 通知宿主显窗。 */
+  readySeq?: number
   /** 胶囊贴边；`null` / 缺省 = 自由悬浮（完整圆环）。 */
   dockEdge?: OverlayEdge | null
   /**
@@ -80,8 +82,8 @@ export interface HubUpdatePayload {
   /** 失败提示（error 时携带）。 */
   message?: string
   /**
-   * 轻提醒形态（capturing / empty / 捕获期 error 携带）：只画锚点旁的状态
-   * 胶囊，**不画圆环**。空选区不再弹出无作用的圆环浮窗，0.5s 后自动收窗。
+   * 轻提醒形态（empty / 捕获期 error 携带）：只画锚点旁的状态胶囊，
+   * **不画圆环**。空选区显示 0.3s 后自动收窗。
    */
   notice?: boolean
 }
@@ -362,6 +364,8 @@ export const tauriApi = {
       centerY: center?.y ?? null,
     }),
   closeSelectionHub: () => invoke('close_selection_hub'),
+  getHubState: () => invoke<HubUpdatePayload>('get_hub_state'),
+  hubReady: (token: number) => invoke<void>('hub_ready', { token }),
   /** `targetLanguage` 仅翻译动作：hub 语言选择器选定的目标语言（可选）。 */
   runSelectionHubAction: (action: string, targetLanguage?: string) =>
     invoke('run_selection_hub_action', { action, targetLanguage: targetLanguage ?? null }),

@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [0.25.0](https://github.com/DaweiTian/zhiruo/compare/v0.24.5...v0.25.0) (2026-12-25)
+
+设置页新增吸顶分区导航与搜索定位、Hub 选区读取与空选区提示优化、Hub 三项提示词与响应速度提升，并彻底修复历史记录标签切换闪落及完成三轮代码审查加固。
+
+### Features
+
+- **settings:** 设置页顶部新增吸顶分区标题导航条与实时搜索定位（支持 `Ctrl+F` / macOS `⌘F` 聚焦、`Esc` 清空、中文输入法 IME 组合输入守卫、ScrollSpy 滚动自动高亮当前分区、滚轮横向滑动导航、多关键词精准检索与下拉快捷直达、以及点击定位到具体控件并短暂高亮）
+- **hub:** 优化快捷 Hub（侧键与右键胶囊）选区读取体验——静默捕获选区并彻底隐藏「正在读取选区…」悬窗，有选区经渲染就绪握手直接展开 Hub 圆环，无选区在指针锚点旁显示「当前选区没有任何内容」0.3 秒后自动收窗；动作前置校验失败时保留圆环并内联展示错误提示
+- **llm:** 优化快捷 Hub 翻译、润色改写与解释说明三项 system prompt（翻译内嵌清洗后的目标语言并纯传原文防注入、润色改配专属极简风格短句、解释直击要点禁止寒暄），按任务精细调校 `temperature` 与 `max_tokens`，对 OpenAI / DeepSeek / OpenRouter / TokenDance 显式关闭隐藏思考参数（HTTP 400 自动兼容回退）并补齐 TokenDance `X-App-URL` 请求头
+
+### Bug Fixes
+
+- **history:** 排查并根治历史记录侧边栏四类标签互相切换时偶发「闪落」的问题——引入按类别内存快照缓存与静默预热、替换早退加载态为稳定双列骨架屏、移除与虚拟列表冲突的 `content-visibility: auto`、为 `.vk-scroll` 启用 `overflow-x: clip` + `scrollbar-gutter: stable` 消除横向跳动、`useVirtualList` 改为绘制前同步测量且仅在滚动后补偿、路由切换同步更新并归零滚动位置
+- **audit:** 三轮代码审查加固——清理 Hub 关闭与轻提醒结束后的状态缓存防重建闪现旧选区、清洗翻译目标语言控制字符与换行、放宽长文翻译/润色 `max_tokens` 上限防截断、收紧设置搜索单 ASCII 字母描述匹配与键盘可访问性（`aria-activedescendant` 与 Tab/Enter 激活）、修复动作历史切类在途请求竞态与复制状态跨条目串扰
+
 ## [0.24.5](https://github.com/DaweiTian/zhiruo/compare/v0.24.1...v0.24.5) (2026-12-24)
 
 独立四类历史记录、主页 AI 工具箱与 Hub 用量统计、窗口溢出修复及五轮全量代码审查加固。

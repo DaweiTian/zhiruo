@@ -59,7 +59,7 @@
 //!    [`enable_transparent_webview_background`] removes that white source from
 //!    process start (the documented cure for exactly this flicker).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -191,6 +191,34 @@ static PICKER_CREATION_LOCK: Mutex<()> = Mutex::new(());
 /// [`OVERLAY_CREATION_LOCK`]: [`ensure_result_window`] is only ever called
 /// from async/worker contexts, never from the main thread.
 static RESULT_CREATION_LOCK: Mutex<()> = Mutex::new(());
+
+/// 每个 WebView2 实例的默认右键菜单是否已关闭（WebView2 初始化异步，窗口刚建时可能
+/// 尚未就绪；关闭成功即置 true，重建窗口时重置）。
+static MAIN_CONTEXT_MENU_DISABLED: AtomicBool = AtomicBool::new(false);
+static OVERLAY_CONTEXT_MENU_DISABLED: AtomicBool = AtomicBool::new(false);
+static SESSION_CONTEXT_MENU_DISABLED: AtomicBool = AtomicBool::new(false);
+static HUB_CONTEXT_MENU_DISABLED: AtomicBool = AtomicBool::new(false);
+static PICKER_CONTEXT_MENU_DISABLED: AtomicBool = AtomicBool::new(false);
+static RESULT_CONTEXT_MENU_DISABLED: AtomicBool = AtomicBool::new(false);
+static BACKGROUND_CONTEXT_MENU_DISABLED: AtomicBool = AtomicBool::new(false);
+static MAIN_CONTEXT_MENU_RETRYING: AtomicBool = AtomicBool::new(false);
+
+/// 面板/结果窗的浏览器快捷键与默认右键菜单是否已硬化完成（避免每次 show 重复走同步屏障或 Reload）。
+static PICKER_WEBVIEW_HARDENED: AtomicBool = AtomicBool::new(false);
+static RESULT_WEBVIEW_HARDENED: AtomicBool = AtomicBool::new(false);
+
+fn context_menu_flag(label: &str) -> Option<&'static AtomicBool> {
+    match label {
+        MAIN_WINDOW_LABEL => Some(&MAIN_CONTEXT_MENU_DISABLED),
+        OVERLAY_WINDOW_LABEL => Some(&OVERLAY_CONTEXT_MENU_DISABLED),
+        SESSION_WINDOW_LABEL => Some(&SESSION_CONTEXT_MENU_DISABLED),
+        HUB_WINDOW_LABEL => Some(&HUB_CONTEXT_MENU_DISABLED),
+        PICKER_WINDOW_LABEL => Some(&PICKER_CONTEXT_MENU_DISABLED),
+        RESULT_WINDOW_LABEL => Some(&RESULT_CONTEXT_MENU_DISABLED),
+        BACKGROUND_WINDOW_LABEL => Some(&BACKGROUND_CONTEXT_MENU_DISABLED),
+        _ => None,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Window-operation tracing
@@ -581,6 +609,7 @@ pub fn harden_overlay_window<R: tauri::Runtime>(window: &WebviewWindow<R>) {
     let _ = window.set_focusable(false);
     prevent_activation(window);
     harden_window_frame(window);
+    let _ = disable_context_menu_once(window);
 }
 
 #[cfg(target_os = "windows")]
@@ -605,12 +634,14 @@ pub(crate) fn window_hwnd<R: tauri::Runtime>(_window: &WebviewWindow<R>) -> isiz
     0
 }
 
-/// Main-window hardening: strip only the DWM focus frame. The main window must
-/// stay focusable and interactive, so `WS_EX_NOACTIVATE` is deliberately *not*
-/// applied here. Idempotent; applied on creation and on every open path.
+/// Main-window hardening: strip the DWM focus frame and suppress WebView2's
+/// default browser context menu (`返回 / 刷新 / 另存为 / 打印 / 检查`), while
+/// staying focusable and interactive (`WS_EX_NOACTIVATE` is deliberately *not*
+/// applied here). Idempotent; applied on creation and on every open path.
 #[cfg(target_os = "windows")]
 pub fn harden_main_window<R: tauri::Runtime>(window: &WebviewWindow<R>) {
     suppress_focus_frame(window);
+    let _ = disable_context_menu_once(window);
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -648,7 +679,14 @@ pub fn harden_picker_window<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Har
         let _ = window.set_focusable(true);
         harden_window_frame(window);
     }
-    disable_webview_browser_shortcuts(window)
+    let outcome = disable_webview_browser_shortcuts(window);
+    if matches!(
+        outcome,
+        HardenOutcome::Applied | HardenOutcome::AppliedAfterReload
+    ) {
+        PICKER_WEBVIEW_HARDENED.store(true, Ordering::Release);
+    }
+    outcome
 }
 
 /// Result floating popup hardening: focusable (`focusable(true)`, no
@@ -661,7 +699,14 @@ pub fn harden_result_window<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Har
         let _ = window.set_focusable(true);
         harden_window_frame(window);
     }
-    disable_webview_browser_shortcuts(window)
+    let outcome = disable_webview_browser_shortcuts(window);
+    if matches!(
+        outcome,
+        HardenOutcome::Applied | HardenOutcome::AppliedAfterReload
+    ) {
+        RESULT_WEBVIEW_HARDENED.store(true, Ordering::Release);
+    }
+    outcome
 }
 
 /// Non-Windows stub: the WebView2 stale-bar mitigation is Windows-only, so
@@ -758,6 +803,7 @@ fn apply_browser_shortcut_kill<R: tauri::Runtime>(window: &WebviewWindow<R>) -> 
         };
         unsafe {
             let _ = settings.SetIsZoomControlEnabled(false);
+            let _ = settings.SetAreDefaultContextMenusEnabled(false);
         }
         let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() else {
             // 旧 WebView2 运行时没有 Settings3：浏览器快捷键关不掉（Ctrl+F
@@ -804,6 +850,141 @@ pub fn disable_webview_browser_shortcuts<R: tauri::Runtime>(
     _window: &WebviewWindow<R>,
 ) -> HardenOutcome {
     HardenOutcome::Applied
+}
+
+/// 关闭 WebView2 自带的浏览器右键菜单（返回 / 刷新 / 另存为 / 打印 / 检查）。
+///
+/// 与浏览器快捷键不同，`ICoreWebView2Settings::AreDefaultContextMenusEnabled = false`
+/// 立即生效且**无需 `Reload()`**，同时**不会**抑制 DOM `contextmenu` 事件，因此
+/// HUD 胶囊右键开 Hub、Hub 右键收起、Picker 右键收起等自定义交互完全不受影响。
+#[cfg(target_os = "windows")]
+pub fn disable_webview_context_menu<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+) -> HardenOutcome {
+    let handle = window.app_handle().clone();
+    let target = window.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let run = move || {
+        let _ = tx.send(apply_context_menu_kill(&target));
+    };
+    if let Err(e) = handle.run_on_main_thread(run) {
+        log::warn!(
+            "disable_webview_context_menu: dispatch failed for {}: {e}",
+            window.label()
+        );
+        return HardenOutcome::Failed;
+    }
+    match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            log::warn!(
+                "disable_webview_context_menu: timed out waiting for {}",
+                window.label()
+            );
+            HardenOutcome::Failed
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_context_menu_kill<R: tauri::Runtime>(window: &WebviewWindow<R>) -> HardenOutcome {
+    let outcome = std::sync::Arc::new(std::sync::Mutex::new(HardenOutcome::Failed));
+    let outcome_in = outcome.clone();
+    let result = window.with_webview(move |platform| {
+        let controller = platform.controller();
+        let Ok(webview) = (unsafe { controller.CoreWebView2() }) else {
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::NotReady;
+            return;
+        };
+        let Ok(settings) = (unsafe { webview.Settings() }) else {
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::NotReady;
+            return;
+        };
+        let mut enabled = windows_core::BOOL(1);
+        if unsafe { settings.AreDefaultContextMenusEnabled(&mut enabled) }.is_err() {
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::Failed;
+            return;
+        }
+        if !enabled.as_bool() {
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::Applied;
+            return;
+        }
+        if unsafe { settings.SetAreDefaultContextMenusEnabled(false) }.is_ok() {
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::Applied;
+        } else {
+            *outcome_in.lock().unwrap_or_else(|p| p.into_inner()) = HardenOutcome::Failed;
+        }
+    });
+    if result.is_err() {
+        return HardenOutcome::Failed;
+    }
+    let final_outcome = *outcome.lock().unwrap_or_else(|p| p.into_inner());
+    final_outcome
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn disable_webview_context_menu<R: tauri::Runtime>(
+    _window: &WebviewWindow<R>,
+) -> HardenOutcome {
+    HardenOutcome::Applied
+}
+
+/// 按窗口 label 一次性关闭 WebView2 默认右键菜单：已关则直接短路，避免每次
+/// `Focused` / `show` 反复调 COM；尚未就绪时启动后台轻量重试。
+fn disable_context_menu_once<R: tauri::Runtime>(window: &WebviewWindow<R>) -> HardenOutcome {
+    let label = window.label();
+    if let Some(flag) = context_menu_flag(label) {
+        if flag.load(Ordering::Acquire) {
+            return HardenOutcome::Applied;
+        }
+    }
+    let outcome = disable_webview_context_menu(window);
+    match outcome {
+        HardenOutcome::Applied | HardenOutcome::AppliedAfterReload => {
+            if let Some(flag) = context_menu_flag(label) {
+                flag.store(true, Ordering::Release);
+            }
+        }
+        HardenOutcome::NotReady => {
+            schedule_context_menu_retry(window.app_handle(), label.to_string());
+        }
+        HardenOutcome::Failed => {}
+    }
+    outcome
+}
+
+fn schedule_context_menu_retry<R: tauri::Runtime>(app: &AppHandle<R>, label: String) {
+    if label == MAIN_WINDOW_LABEL && MAIN_CONTEXT_MENU_RETRYING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let handle = app.clone();
+    let is_main = label == MAIN_WINDOW_LABEL;
+    std::thread::spawn(move || {
+        for delay_ms in [600u64, 1200u64, 2400u64] {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            if let Some(flag) = context_menu_flag(&label) {
+                if flag.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            let Some(win) = handle.get_webview_window(&label) else {
+                break;
+            };
+            match disable_webview_context_menu(&win) {
+                HardenOutcome::Applied | HardenOutcome::AppliedAfterReload => {
+                    if let Some(flag) = context_menu_flag(&label) {
+                        flag.store(true, Ordering::Release);
+                    }
+                    break;
+                }
+                HardenOutcome::Failed => break,
+                HardenOutcome::NotReady => continue,
+            }
+        }
+        if is_main {
+            MAIN_CONTEXT_MENU_RETRYING.store(false, Ordering::Release);
+        }
+    });
 }
 
 /// Ask the WebView2 runtime for a **fully transparent** default background
@@ -874,39 +1055,82 @@ pub fn enable_transparent_webview_background() {}
 pub fn harden_app_windows<R: tauri::Runtime>(app: &AppHandle<R>) {
     for (label, window) in app.webview_windows() {
         match label.as_str() {
-            MAIN_WINDOW_LABEL => harden_main_window(&window),
+            MAIN_WINDOW_LABEL => {
+                harden_main_window(&window);
+            }
             // The session capsule is the overlay's twin (same shape, same
             // no-activate / no-frame requirements), so it gets the same
             // hardening pass. The picker stays focusable (keyboard nav) and owns
             // its own search UI, so it gets frame hardening + WebView2 browser
             // shortcut suppression without `WS_EX_NOACTIVATE`.
             OVERLAY_WINDOW_LABEL | SESSION_WINDOW_LABEL | HUB_WINDOW_LABEL => {
-                harden_overlay_window(&window)
+                harden_overlay_window(&window);
+            }
+            BACKGROUND_WINDOW_LABEL => {
+                let _ = disable_context_menu_once(&window);
             }
             PICKER_WINDOW_LABEL => {
                 // WebView2 初始化是异步的：setup 阶段大概率拿不到 CoreWebView2
                 // （NotReady）。延迟重试——此时窗口仍隐藏，翻转 + Reload 无感；
                 // 用户首次按侧键时守卫已生效，show 路径不再 Reload（那才是
                 // 「闪一下就没了」的根因）。
-                if harden_picker_window(&window) == HardenOutcome::NotReady {
-                    let app = app.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(800));
-                        if let Some(win) = app.get_webview_window(PICKER_WINDOW_LABEL) {
-                            let _ = harden_picker_window(&win);
-                        }
-                    });
+                match harden_picker_window(&window) {
+                    HardenOutcome::Applied | HardenOutcome::AppliedAfterReload => {
+                        PICKER_WEBVIEW_HARDENED.store(true, Ordering::Release);
+                    }
+                    HardenOutcome::NotReady => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            for delay_ms in [800u64, 1600u64] {
+                                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                                if PICKER_WEBVIEW_HARDENED.load(Ordering::Acquire) {
+                                    break;
+                                }
+                                if let Some(win) = app.get_webview_window(PICKER_WINDOW_LABEL) {
+                                    match harden_picker_window(&win) {
+                                        HardenOutcome::Applied | HardenOutcome::AppliedAfterReload => {
+                                            break;
+                                        }
+                                        HardenOutcome::Failed => break,
+                                        HardenOutcome::NotReady => continue,
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                    HardenOutcome::Failed => {}
                 }
             }
             RESULT_WINDOW_LABEL => {
-                if harden_result_window(&window) == HardenOutcome::NotReady {
-                    let app = app.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(800));
-                        if let Some(win) = app.get_webview_window(RESULT_WINDOW_LABEL) {
-                            let _ = harden_result_window(&win);
-                        }
-                    });
+                match harden_result_window(&window) {
+                    HardenOutcome::Applied | HardenOutcome::AppliedAfterReload => {
+                        RESULT_WEBVIEW_HARDENED.store(true, Ordering::Release);
+                    }
+                    HardenOutcome::NotReady => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            for delay_ms in [800u64, 1600u64] {
+                                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                                if RESULT_WEBVIEW_HARDENED.load(Ordering::Acquire) {
+                                    break;
+                                }
+                                if let Some(win) = app.get_webview_window(RESULT_WINDOW_LABEL) {
+                                    match harden_result_window(&win) {
+                                        HardenOutcome::Applied | HardenOutcome::AppliedAfterReload => {
+                                            break;
+                                        }
+                                        HardenOutcome::Failed => break,
+                                        HardenOutcome::NotReady => continue,
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                    HardenOutcome::Failed => {}
                 }
             }
             _ => {}
@@ -1169,7 +1393,8 @@ fn build_main_window<R: tauri::Runtime>(
         }
     });
 
-    // Never leave a freshly built window with the system focus frame.
+    // Never leave a freshly built window with the system focus frame or default context menu.
+    MAIN_CONTEXT_MENU_DISABLED.store(false, Ordering::Release);
     harden_main_window(&window);
     Ok(window)
 }
@@ -1255,6 +1480,7 @@ fn build_overlay_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<
     });
 
     // Never leave a freshly built overlay without its no-activate hardening.
+    OVERLAY_CONTEXT_MENU_DISABLED.store(false, Ordering::Release);
     harden_overlay_window(&window);
     Ok(window)
 }
@@ -1341,6 +1567,7 @@ fn build_session_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<
     });
 
     // Never leave a freshly built session capsule without its hardening.
+    SESSION_CONTEXT_MENU_DISABLED.store(false, Ordering::Release);
     harden_overlay_window(&window);
     Ok(window)
 }
@@ -1420,6 +1647,7 @@ fn build_hub_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<Webv
         }
     });
 
+    HUB_CONTEXT_MENU_DISABLED.store(false, Ordering::Release);
     harden_overlay_window(&window);
     Ok(window)
 }
@@ -1439,7 +1667,12 @@ pub fn ensure_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let window = if let Some(window) = app.get_webview_window(PICKER_WINDOW_LABEL) {
-        harden_picker_window(&window);
+        let _ = window.set_focusable(true);
+        #[cfg(target_os = "windows")]
+        harden_window_frame(&window);
+        if !PICKER_WEBVIEW_HARDENED.load(Ordering::Acquire) {
+            let _ = harden_picker_window(&window);
+        }
         window
     } else {
         match build_picker_window(app) {
@@ -1496,6 +1729,8 @@ fn build_picker_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<W
         }
     });
 
+    PICKER_WEBVIEW_HARDENED.store(false, Ordering::Release);
+    PICKER_CONTEXT_MENU_DISABLED.store(false, Ordering::Release);
     harden_picker_window(&window);
     Ok(window)
 }
@@ -1511,7 +1746,15 @@ pub fn ensure_result_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(window) = app.get_webview_window(RESULT_WINDOW_LABEL) {
-        harden_result_window(&window);
+        let _ = window.set_focusable(true);
+        #[cfg(target_os = "windows")]
+        harden_result_frame(&window);
+        // 已硬化过的窗口绝不重复走同步屏障 / Reload，避免后台任务回调期出现卡顿或白闪。
+        if !RESULT_WEBVIEW_HARDENED.load(Ordering::Acquire) {
+            let _ = harden_result_window(&window);
+        } else {
+            let _ = disable_context_menu_once(&window);
+        }
         return Some(window);
     }
     match build_result_window(app) {
@@ -1519,7 +1762,12 @@ pub fn ensure_result_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Web
         Err(e) => {
             log::warn!("result window build failed ({e}); falling back to existing window");
             let window = app.get_webview_window(RESULT_WINDOW_LABEL)?;
-            harden_result_window(&window);
+            let _ = window.set_focusable(true);
+            #[cfg(target_os = "windows")]
+            harden_result_frame(&window);
+            if !RESULT_WEBVIEW_HARDENED.load(Ordering::Acquire) {
+                let _ = harden_result_window(&window);
+            }
             Some(window)
         }
     }
@@ -1555,6 +1803,8 @@ fn build_result_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<W
         }
     });
 
+    RESULT_WEBVIEW_HARDENED.store(false, Ordering::Release);
+    RESULT_CONTEXT_MENU_DISABLED.store(false, Ordering::Release);
     harden_result_window(&window);
     Ok(window)
 }

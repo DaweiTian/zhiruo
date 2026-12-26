@@ -12,7 +12,13 @@ import './index.css'
 
 installTauriApi()
 initRendererLogger()
-// 所有窗口（main/overlay/session/hub/background）共用本入口，统一应用主题与强调色
+// 桌面应用界面统一屏蔽 WebView2 / 浏览器默认右键菜单（返回 / 刷新 / 另存为 / 打印 / 检查等），
+// 与宿主层 `AreDefaultContextMenusEnabled = false` 形成双层兜底；不阻断事件冒泡，
+// HUD 胶囊右键开 Hub、Hub 右键收起、Picker 右键收起等自定义交互照常生效。
+window.addEventListener('contextmenu', (event) => {
+  event.preventDefault()
+})
+// 所有窗口（main/overlay/session/hub/background/result/picker）共用本入口，统一应用主题与强调色
 initThemeStore()
 
 const root = ReactDOM.createRoot(document.getElementById('root')!)

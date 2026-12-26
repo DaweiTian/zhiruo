@@ -9,7 +9,7 @@
  * - **支持完整文本选择与稳定复制**：本窗可聚焦（`focusable: true`，已硬化去 Win11 蓝框与原生标题栏），
  *   正文 `select-text`，点「复制」优先走真实 HWND + 读回校验的后端 `copyText`（失败再回退 `navigator.clipboard`），
  *   并同步写入「最近剪贴板」；点「插入」先保底写剪贴板再还焦原应用注入，即使选中区域不可编辑也不丢数据、不自动关窗；
- * - **紧凑处理中胶囊**：后台 LLM 交互期间以 `232×52` 轻量小胶囊呈现（右下角不挡正文、可点 `×` 取消），
+ * - **紧凑处理中胶囊**：后台 LLM 交互期间以 `248×54` 轻量小胶囊呈现（置于屏幕下方正中、清晰醒目、可点 `×` 取消），
  *   结果返回后平滑展开为 `440×340` 完整结果卡片。
  */
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
@@ -392,17 +392,17 @@ export function ResultPopup() {
     return null
   }
 
-  // 紧凑处理中胶囊形态（232×52，落在工作区右下角，不遮挡主内容、不抢焦点、可取消）。
+  // 紧凑处理中胶囊形态（248×54，落在屏幕下方正中，醒目清晰、不遮挡正文、可取消）。
   // 跟随当前主题语义色（bg-popover / text-popover-foreground），展开为完整卡片时视觉无缝衔接。
   if (state.phase === 'processing') {
     return (
-      <div className="fixed inset-0 flex items-center justify-center overflow-hidden">
-        <div className="result-pill-enter flex h-[44px] w-full items-center gap-2.5 rounded-full bg-popover/96 px-3.5 text-popover-foreground shadow-xl ring-1 ring-border backdrop-blur-md">
-          <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-primary/10">
+      <div className="fixed inset-0 flex items-center justify-center overflow-hidden p-1">
+        <div className="result-pill-enter flex h-[46px] w-full items-center gap-2.5 rounded-full bg-popover/96 px-4 text-popover-foreground shadow-2xl ring-1 ring-border/90 backdrop-blur-md">
+          <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-primary/12">
             <span className="absolute inset-[2px] animate-spin rounded-full border-2 border-l-transparent border-r-transparent border-t-primary border-b-primary/25 [animation-duration:1.1s]" />
-            <ActionIcon action={state.action} className="h-3 w-3 text-primary" />
+            <ActionIcon action={state.action} className="h-3.5 w-3.5 text-primary" />
           </span>
-          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-foreground">
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
             {actionProcessingText}
           </span>
           <button

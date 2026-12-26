@@ -64,7 +64,11 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
     页面吞掉（面板「闪一下就空」）；返回 `HardenOutcome`，WebView2 未就绪
     （`NotReady`，窗口刚建）由 `harden_app_windows` 在窗口仍隐藏时延迟重试，
     让设置在首开前就位、show 路径不再 Reload；面板自带搜索，绝不能弹 WebView
-    查找栏；macOS/Linux 空实现，由 `Picker.tsx` 页面级按键守卫兜住）。**主窗固定尺寸**：
+    查找栏；macOS/Linux 空实现，由 `Picker.tsx` 页面级按键守卫兜住）。**全窗口默认右键菜单屏蔽**：
+    `disable_webview_context_menu` 通过 `ICoreWebView2Settings::AreDefaultContextMenusEnabled=false`
+    关闭 WebView2 默认右键菜单（返回 / 刷新 / 另存为 / 打印 / 检查等），立即生效且**无需 `Reload()`**，
+    也不抑制 DOM `contextmenu` 事件，不影响 HUD / Hub / Picker 自定义右键交互；按窗口缓存一次性状态，
+    未就绪时后台重试，主线程入口 `main.tsx` 同时兜底拦截 `contextmenu`。**主窗固定尺寸**：
     1100×720、`resizable:false` + `maximizable:false`（`tauri.conf.json` 与
     `build_main_window` 同步）——可调/最大化的窗口只会把居中布局拉散、只剩中间
     一块内容；标题栏也因此只留最小化/关闭（无最大化按钮、双击拖拽区无动作）。
@@ -347,11 +351,12 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
     **选区快捷动作 hub 与结果浮窗命令**：`open_selection_hub`（右键胶囊 toggle 打开/收起，
     附可见胶囊中心物理像素锚点，invoke 边界校验有限性；侧键唤出走 `mouse.rs`
     直达 `hub::open_hub` 的鼠标锚点路径，不经命令）、`close_selection_hub`、
-    `run_selection_hub_action`（action ∈ translate/polish/explain；translate 可带
-    `targetLanguage` 目标语言，校验通过立即关 Hub 并转 `result_popup` 后台执行）、
+    `run_selection_hub_action`（async 命令，action ∈ translate/polish/explain；translate 可带
+    `targetLanguage` 目标语言，在工作线程校验通过立即关 Hub 并转 `result_popup` 后台执行，避免同步命令
+    在 WebView2 COM 回调内裸调 `tokio::spawn` 崩溃或触碰 wry#583）、
     `copy_text`（结果浮窗显式复制，真实 HWND 写入 + 读回校验 + 记入最近剪贴板）、
     `get_result_state` / `close_result_popup` / `cancel_result_job` /
-    `insert_result_content` / `mark_result_user_moved`。
+    `insert_result_content` / `mark_result_user_moved`（async 命令）。
 - `src/stats.rs` - 独立累计统计存储（`voice-key-stats.json`，当前 `STATS_VERSION = 4`）：
   识别字符总数 / 录音总时长 / 按日听写统计（`sessions` / `characters` / `audioMs`）
   与独立 `actions` 段（翻译 / 润色 / 解释说明的调用次数、快捷 Hub 次数、原文处理字数、
@@ -495,8 +500,10 @@ Rust 主进程（Tauri v2）。app 入口 `main.rs` → `lib.rs::run()`：初始
   （仅作用于 hub 圆环，绝不影响 `result` 结果浮窗）。
 - `src/result_popup.rs` - **独立选区结果浮窗编排**（label `result`）：
   承接 Hub 后台执行的翻译 / 润色改写 / 解释说明结果及快捷键替换失败的兜底结果。
-  后台交互期间若浮窗隐藏则以 `232×52` 紧凑小胶囊落于工作区右下角（不挡正文、不抢焦点、
-  可点 `×` 取消）；LLM 返回后展开为 `440×340` 结果卡片（保留原文摘要、Markdown 解释渲染、
+  后台交互期间若浮窗隐藏则以 `248×54` 紧凑小胶囊落于屏幕工作区下方正中（任务栏之上、
+  与底部居中待机胶囊错开不重叠，清晰可见、不抢焦点、可点 `×` 取消）；窗口存在性保证在工作线程
+  完成（wry#583）、展示与缩放原子派发主 UI 线程、LLM 任务经 `tauri::async_runtime::spawn` 启动，
+  杜绝跨线程崩溃与重入竞态；LLM 返回后展开为 `440×340` 结果卡片（保留原文摘要、Markdown 解释渲染、
   划选复制与稳定「复制」+「插入 / 替换」+ 显式「关闭」）。**硬不变量**：① 失焦（`Focused(false)`）
   绝不关闭；② 点击外部（`mouse.rs::handle_outside_press`）绝不关闭；③ 打开 Hub / Picker 绝不关闭；
   仅由用户主动点「关闭」/ `×` / 持焦按 `Esc` 才收起；④ 窗口 `focusable(true)` 经

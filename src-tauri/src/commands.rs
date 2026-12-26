@@ -2685,8 +2685,12 @@ pub fn get_hub_state() -> Value {
 
 /// hub 动作点击：`action` ∈ `translate` / `polish` / `explain`（非法值报错）。
 /// 校验通过后立刻关闭 Hub 圆环，并在独立结果浮窗中后台执行 LLM 交互。
+///
+/// 必须为 `async fn`：同步命令会在主 UI 线程的 WebView2 COM 回调内直接执行，
+/// 既无 Tokio 运行时上下文（`tokio::spawn` 会跨 FFI panic 崩溃），也会触碰
+/// wry#583 窗口创建重入限制。
 #[tauri::command]
-pub fn run_selection_hub_action(
+pub async fn run_selection_hub_action(
     app: AppHandle,
     action: String,
     target_language: Option<String>,
@@ -2744,7 +2748,7 @@ pub async fn insert_result_content(app: AppHandle, job_id: u64) -> Result<String
 
 /// 记录用户手动拖动过结果浮窗位置，后续新结果沿用用户摆放的位置。
 #[tauri::command]
-pub fn mark_result_user_moved(app: AppHandle) {
+pub async fn mark_result_user_moved(app: AppHandle) {
     crate::result_popup::mark_user_moved(&app);
 }
 

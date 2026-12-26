@@ -463,7 +463,7 @@ pub(crate) fn record_action_success_later<R: Runtime>(
     }
     let kind_str = kind.as_str();
     let app_for_event = app.clone();
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let orig_for_stats = original.clone();
         let res_for_stats = result.clone();
         let recorded = tokio::task::spawn_blocking(move || {
@@ -518,7 +518,7 @@ pub(crate) fn record_actions_sequential_later<R: Runtime>(
         return;
     }
     let app_for_event = app.clone();
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let results = tokio::task::spawn_blocking(move || {
             let mut updated_kinds: Vec<&'static str> = Vec::new();
             for (kind, source, original, result, target_language, usage) in entries {

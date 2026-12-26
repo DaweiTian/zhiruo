@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [0.25.1](https://github.com/DaweiTian/zhiruo/compare/v0.25.0...v0.25.1) (2026-12-26)
+
+修复 Hub 选区翻译 / 润色改写 / 解释说明触发崩溃的问题，将处理中胶囊移至屏幕下方正中，并统一隐藏应用界面中的 WebView2 默认右键菜单。
+
+### Bug Fixes
+
+- **hub:** 修复点击 Hub 翻译、润色改写、解释说明后显示处理胶囊随即崩溃退出的问题——将 `run_selection_hub_action` 与 `mark_result_user_moved` 改为异步命令以离开主 UI 线程的 WebView2 COM 回调，将后台任务调度统一切换为 `tauri::async_runtime::spawn`，并把结果浮窗尺寸、落位、事件与显示原子派发到主 UI 线程执行（存在性保证留在工作线程遵守 wry#583），同时为结果浮窗增加一次性硬化缓存消除重复同步屏障与重载
+- **ui:** 将后台处理中的紧凑胶囊由屏幕右下角调整为屏幕工作区下方正中（`248×54`，与底部居中待机胶囊错开不重叠，会话胶囊可见时自动抬高），提升处理状态可见度与文字清晰度
+- **ui:** 全应用窗口屏蔽 WebView2 默认浏览器右键菜单（返回 / 刷新 / 另存为 / 打印 / 检查等）——宿主层通过 `ICoreWebView2Settings::AreDefaultContextMenusEnabled=false` 立即关闭且无需重载，渲染层在 `main.tsx` 全局兜底拦截 `contextmenu`，同时完整保留 HUD 胶囊右键开 Hub、Hub 右键收起、Picker 右键收起等自定义交互
+
 ## [0.25.0](https://github.com/DaweiTian/zhiruo/compare/v0.24.5...v0.25.0) (2026-12-25)
 
 设置页新增吸顶分区导航与搜索定位、Hub 选区读取与空选区提示优化、Hub 三项提示词与响应速度提升，并彻底修复历史记录标签切换闪落及完成三轮代码审查加固。
